@@ -339,7 +339,8 @@ DWORD WINAPI Init(LPVOID bDelay)
     }
 
     /* Better controller support */
-    if (iniReader.ReadBoolean(INI_KEY, "EnhancedControllerSupport", true)) {
+    bool enhancedController = iniReader.ReadBoolean(INI_KEY, "EnhancedControllerSupport", true);
+    if (enhancedController) {
         pattern = hook::pattern("66 8B 3D ? ? ? ? BB C0 2B 00 00"); //414C6E
         Controller::actions = *pattern.get_first<uint16_t*>(3);
         pattern = hook::pattern("B9 ? ? ? ? 8B 31 81 FE 00 04 00 00 7C 15"); //414C91
@@ -374,12 +375,24 @@ DWORD WINAPI Init(LPVOID bDelay)
         pattern = hook::pattern("75 ? 68 ? ? ? ? 68 ? 00 00 00 68 A0 00 00 00 E8 ? ? ? ? 68 00 06 00 00 6A 01 53 68 ? ? ? ? 68 ? 00 00 00"); //49C6D6
         injector::WriteMemory(pattern.get_first(3), "ABto select, jump to change", true); // AB are the game's arrow glyphs
         injector::WriteMemory(pattern.get_first(31), "menu to accept, esc to cancel", true);
+    }
 
+    bool specialPauseMenu = iniReader.ReadBoolean(INI_KEY, "CancelOpensSpecialPauseMenu", false);
+    if (specialPauseMenu || enhancedController) {
+        pattern = hook::pattern("E8 ? ? ? ? F6 05 ? ? ? ? 04 75 13"); //49E103
+        Controller::updateGameInput = injector::GetBranchDestination(pattern.get_first(0)).get();
+    }
+    if (specialPauseMenu) {
+        pattern = hook::pattern("83 C4 08 E8 ? ? ? ? 5F 5E 5D 5B 83 C4 20 C3"); //49E5FC
+        auto menu = injector::MakeCALL(pattern.get_first(3), Controller::SpecialPauseMenu); //49F4B0
+        Controller::pauseMenu = menu.get();
+        Controller::pauseActions = injector::ReadMemory<uint16_t*>(menu + 3); // mov ax,[current]
+        Controller::previousPauseActions = injector::ReadMemory<uint16_t*>(menu + 28); // test [previous],bl
+        Controller::pausePage = injector::ReadMemory<uint16_t*>(menu + 0x39); // mov word ptr [page],4
+    } else if (enhancedController) {
         // Cancel on the pause menu's main page selects continue
         pattern = hook::pattern("3B CE 74 09 66 89 35 ? ? ? ? EB 05 66 3B D6 75 46"); //49F96C
         Controller::pauseSelection = *pattern.get_first<uint16_t*>(7);
-        pattern = hook::pattern("E8 ? ? ? ? F6 05 ? ? ? ? 04 75 13"); //49E103
-        Controller::updateGameInput = injector::GetBranchDestination(pattern.get_first(0)).get();
         pattern = hook::pattern("3B CE 0F 85 ? ? ? ? 66 3B D6 75 46"); //49F5EC
         injector::MakeInline<Controller::PauseCancel>(pattern.get_first(0), pattern.get_first(8)); // cmp ecx,esi; jne (do nothing)
     }

@@ -167,8 +167,35 @@ namespace Controller
         return key >= DpadUp && key <= RightTrigger ? names[key - DpadUp] : bindingName(key);
     }
 
+    uint16_t* pauseActions;
+    uint16_t* previousPauseActions;
+    uint16_t* pausePage;
+    void (__cdecl* pauseMenu)();
+    void (__cdecl* updateGameInput)(); // derives gameplay input from the current actions
+
+    void __cdecl SpecialPauseMenu()
+    {
+        uint16_t current = *pauseActions, previous = *previousPauseActions;
+        uint16_t pressed = current & ~previous;
+        bool discard = *pausePage == 2 || *pausePage == 3; // Volume or exit confirmation
+        bool openShortMenu = (pressed & Cancel) || (discard && (pressed & 1)); // bit 1 opens the short menu natively
+        if ((pressed & Menu) || ((current & Cancel) && (pressed & Jump)))
+            updateGameInput(); // held buttons must not fire again when gameplay resumes
+        if (!openShortMenu && !(discard && (pressed & Menu))) {
+            pauseMenu();
+            return;
+        }
+        // Native Cancel discards the volume preview or pending quit and resets the selection.
+        *pauseActions = discard ? Cancel : 1;
+        if (!openShortMenu) *pauseActions |= Menu; // Menu also resumes play
+        *previousPauseActions = 0;
+        pauseMenu();
+        if (discard && openShortMenu) *pausePage = 4;
+        *pauseActions = current;
+        *previousPauseActions = previous;
+    }
+
     uint16_t* pauseSelection; // highlighted item of the pause menu
-    void (__cdecl* updateGameInput)(); // derives the frame's gameplay input from the actions; presses are edges against the previous frame
 
     // Cancel on the pause menu's main page selects continue, without firing the actions that share its button when play resumes
     struct PauseCancel
