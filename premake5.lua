@@ -29,7 +29,7 @@ workspace "ToyStory2Fix"
    includedirs { "external/hooking" }
    includedirs { "external/injector/include" }
    includedirs { "external/inireader" }
-   links { "winmm" }
+   links { "winmm", "gdi32", "ole32" }
    
    pbcommands = { 
       "setlocal EnableDelayedExpansion",

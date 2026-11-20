@@ -1,5 +1,7 @@
 #pragma once
+#include <algorithm>
 #include <ddraw.h>
+#include <shobjidl.h>
 
 namespace Display
 {
@@ -54,21 +56,52 @@ namespace Display
         }
     }
 
-    // Windowed: keeps the client area at the render aspect ratio while the frame is dragged, and moves the game image along with the window
+    // Some DirectDraw wrappers stretch to the whole client regardless of the Blt destination.
+    void FitFullscreenClient(RECT& rect)
+    {
+        int w = rect.right - rect.left, h = rect.bottom - rect.top;
+        if (w <= 0 || h <= 0 || width <= 0 || height <= 0) return;
+        int fittedWidth = int(std::clamp<int64_t>(int64_t(h) * width / height, 1, w));
+        int fittedHeight = int(std::clamp<int64_t>(int64_t(w) * height / width, 1, h));
+        rect.left += (w - fittedWidth) / 2;
+        rect.top += (h - fittedHeight) / 2;
+        rect.right = rect.left + fittedWidth;
+        rect.bottom = rect.top + fittedHeight;
+    }
+
     LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam)
     {
-        if (message == WM_SIZING) {
+        if (fullscreen && IsIconic(hwnd)) return CallWindowProc(wndProc, hwnd, message, wParam, lParam);
+        if (fullscreen && message == WM_NCHITTEST) return HTCLIENT; // clicks on the bars can activate the game
+        if (fullscreen && message == WM_NCCALCSIZE) {
+            FitFullscreenClient(*(RECT*)lParam); // both forms of WM_NCCALCSIZE start with the proposed rectangle
+            return 0;
+        }
+        if (fullscreen && message == WM_NCPAINT) {
+            WINDOWINFO info = { sizeof(info) };
+            if (GetWindowInfo(hwnd, &info) && !EqualRect(&info.rcWindow, &info.rcClient)) {
+                OffsetRect(&info.rcClient, -info.rcWindow.left, -info.rcWindow.top);
+                OffsetRect(&info.rcWindow, -info.rcWindow.left, -info.rcWindow.top);
+                if (HDC dc = GetWindowDC(hwnd)) {
+                    if (ExcludeClipRect(dc, info.rcClient.left, info.rcClient.top, info.rcClient.right, info.rcClient.bottom) > NULLREGION)
+                        FillRect(dc, &info.rcWindow, (HBRUSH)GetStockObject(BLACK_BRUSH));
+                    ReleaseDC(hwnd, dc);
+                }
+            }
+            return 0;
+        }
+        if (!fullscreen && message == WM_SIZING) {
             RECT& drag = *(RECT*)lParam; // proposed window rectangle, frame included
             RECT frame = {};
             AdjustWindowRect(&frame, WS_OVERLAPPEDWINDOW, FALSE);
             int frameWidth = frame.right - frame.left, frameHeight = frame.bottom - frame.top;
-            int dragWidth = drag.right - drag.left, dragHeight = drag.bottom - drag.top;
-            if (wParam == WMSZ_TOP || wParam == WMSZ_BOTTOM) dragWidth = (dragHeight - frameHeight) * width / height + frameWidth;
-            else dragHeight = (dragWidth - frameWidth) * height / width + frameHeight;
-            if (wParam == WMSZ_LEFT || wParam == WMSZ_TOPLEFT || wParam == WMSZ_BOTTOMLEFT) drag.left = drag.right - dragWidth;
-            else drag.right = drag.left + dragWidth;
-            if (wParam == WMSZ_TOP || wParam == WMSZ_TOPLEFT || wParam == WMSZ_TOPRIGHT) drag.top = drag.bottom - dragHeight;
-            else drag.bottom = drag.top + dragHeight;
+            if (wParam == WMSZ_TOP || wParam == WMSZ_BOTTOM) {
+                drag.right = drag.left + (drag.bottom - drag.top - frameHeight) * width / height + frameWidth;
+            } else {
+                int dragHeight = (drag.right - drag.left - frameWidth) * height / width + frameHeight;
+                if (wParam == WMSZ_TOPLEFT || wParam == WMSZ_TOPRIGHT) drag.top = drag.bottom - dragHeight;
+                else drag.bottom = drag.top + dragHeight;
+            }
             return TRUE;
         }
         if (message == WM_WINDOWPOSCHANGED && *context) {
@@ -87,8 +120,8 @@ namespace Display
         RECT bounds = monitor.rcMonitor;
         if (width <= 0) width = bounds.right - bounds.left;
         if (height <= 0) height = bounds.bottom - bounds.top;
+        wndProc = (WNDPROC)SetWindowLongPtr(hwnd, GWLP_WNDPROC, (LONG_PTR)WndProc);
         if (!fullscreen) {
-            wndProc = (WNDPROC)SetWindowLongPtr(hwnd, GWLP_WNDPROC, (LONG_PTR)WndProc);
             SetClassLongPtr(hwnd, GCLP_HCURSOR, (LONG_PTR)LoadCursor(NULL, IDC_ARROW));
             SetWindowLong(hwnd, GWL_STYLE, WS_OVERLAPPEDWINDOW | WS_VISIBLE);
             bounds = { 0, 0, width, height };
@@ -96,6 +129,14 @@ namespace Display
             OffsetRect(&bounds, monitor.rcWork.left - bounds.left, monitor.rcWork.top - bounds.top);
         }
         SetWindowPos(hwnd, HWND_NOTOPMOST, bounds.left, bounds.top, bounds.right - bounds.left, bounds.bottom - bounds.top, SWP_FRAMECHANGED);
+        if (fullscreen) {
+            // The taskbar's fullscreen detection uses the client area, which excludes the bars.
+            ITaskbarList2* taskbar;
+            if (SUCCEEDED(CoCreateInstance(__uuidof(TaskbarList), nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&taskbar)))) {
+                if (SUCCEEDED(taskbar->HrInit())) taskbar->MarkFullscreenWindow(hwnd, TRUE);
+                taskbar->Release();
+            }
+        }
         return initDisplay(hwnd, driver, device, mode, flags);
     }
 

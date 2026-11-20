@@ -28,7 +28,8 @@ ResolutionHeight = auto
 
 `auto` uses the resolution of the monitor the game starts on.
 It's recommended to set a value (such as 1600 width, 900 height) for the resolution options to increase performance (particularly with high resolution monitors), or when running in windowed mode.
-The rendered image is stretched, so the game will fill the screen or window regardless of the resolution chosen. Because of this, in fullscreen, choose dimensions that match your monitor's aspect ratio (to avoid uneven stretching).
+Fullscreen is "borderless", and preserves the aspect ratio of the selected resolution.
+In windowed mode, the image stretches to fills the window, but resizing the window manually maintains the aspect ratio of the selected resolution.
 
 Command-line options are supported and override the ini i.e.:
 
