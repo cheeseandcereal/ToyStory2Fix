@@ -294,6 +294,19 @@ DWORD WINAPI Init(LPVOID bDelay)
         injector::MakeCALL(zurgZJump.get_first(0), zurgZFix);
     }
 
+    if (iniReader.ReadBoolean(INI_KEY, "GhostTokenFix", true)) {
+        pattern = hook::pattern("68 B4 00 00 00 50 C7 86 ? ? ? ? 84 00 00 00 E8"); //4A0E06
+        static auto spawnTimers = *pattern.get_first<int32_t*>(8);
+        pattern = hook::pattern("56 E8 ? ? ? ? 83 C4 20 E8 ? ? ? ? A1 ? ? ? ? 33 C9 33 D2"); //4149B7
+        static void (__cdecl* initLevel)(int);
+        initLevel = injector::MakeCALL(pattern.get_first(1), +[](int level) {
+            // The five 16-byte token slots keep their reveal timers across level loads.
+            for (int slot = 0; slot < 5; ++slot)
+                spawnTimers[slot * 4] = 0;
+            initLevel(level);
+        }).get();
+    }
+
     /* Reset the Airport Infiltration fan cycle on each level load */
     if (iniReader.ReadBoolean(INI_KEY, "ConsistentAiportFans", true)) {
         pattern = hook::pattern("8B 0D ? ? ? ? 8D 04 52 8D 04 41 8B 0D ? ? ? ? 25 FF 0F 00 00 3D 00 08 00 00 A3 ? ? ? ?"); //42CAF3
