@@ -29,6 +29,49 @@ namespace Controller
         DWORD repeatAt;
     } menu;
 
+    void ReplaceDefault(uint32_t action, int keyboard, int button, int replacement, int reservedKey = -1, uint32_t sharedAction = 0)
+    {
+        // Rebinding an action in the controls menu removes its stock keyboard and joystick entries together.
+        bool hasKeyboard = false;
+        Binding* original = nullptr;
+        for (int i = 0; i < 38; i++) {
+            auto& binding = bindings[i];
+            if (binding.key == -1) continue;
+            if (binding.key == replacement && binding.actions != sharedAction)
+                return; // keep a custom use of the destination button
+            if (!(binding.actions & action)) continue;
+            if (binding.actions != action) return;
+            if (binding.key == keyboard) hasKeyboard = true;
+            else if (binding.key == button && !original) original = &binding;
+            else if (binding.key != reservedKey) return; // the action already has a custom binding
+        }
+        if (hasKeyboard && original)
+            *original = {replacement, replacement == -1 ? 0u : action};
+    }
+
+    void __cdecl ApplyProfileDefaults()
+    {
+        ReplaceDefault(CameraLeft, DIK_DELETE, 0x406, -1);
+        ReplaceDefault(CameraRight, DIK_NEXT, 0x407, -1);
+        ReplaceDefault(Menu, DIK_RETURN, 0x408, 0x407, DIK_F2);
+        ReplaceDefault(Cancel, DIK_X, 0x409, 0x401, DIK_ESCAPE, 0x8000); // share with Laser
+    }
+
+    uint16_t ExtraActions(unsigned pressed)
+    {
+        unsigned defaults = pressed & 15; // physical D-pad directions without an explicit direction binding
+        uint16_t bound = 0;
+        for (int i = 0; i < 38; i++) {
+            const auto& binding = bindings[i];
+            if (binding.key < DpadUp || binding.key > RightTrigger) continue;
+            unsigned bit = 1u << (binding.key - DpadUp);
+            if (!(pressed & bit)) continue;
+            bound |= binding.actions;
+            if (binding.actions & (Up | Right | Down | Left)) defaults &= ~bit;
+        }
+        return bound | (defaults << 4);
+    }
+
     // Replaces the joystick GetDeviceState call: adds right stick camera control, D-pad and trigger bindings
     HRESULT WINAPI ReadJoystick(IDirectInputDevice2A* device, DWORD size, DIJOYSTATE* state)
     {
@@ -51,14 +94,12 @@ namespace Controller
         else if ((triggers == 16 && z < release) || (triggers == 32 && z > -release)) triggers = 0;
         DWORD pov = state->rgdwPOV[0];
         constexpr unsigned masks[] = {1, 3, 2, 6, 4, 12, 8, 9};
-        unsigned extra = (pov < 36000 ? masks[((pov + 2250) / 4500) & 7] : 0) | triggers;
+        unsigned dpad = pov < 36000 ? masks[((pov + 2250) / 4500) & 7] : 0;
+        unsigned extra = dpad | triggers;
         buttons = (uint64_t)extra << 32;
         for (int i = 0; i < 32; i++)
             if (state->rgbButtons[i]) buttons |= 1ull << i;
-        uint16_t bound = camera;
-        for (int i = 0; i < 38; i++)
-            if (bindings[i].key >= DpadUp && bindings[i].key <= RightTrigger && (extra & (1 << (bindings[i].key - DpadUp))))
-                bound |= bindings[i].actions;
+        uint16_t bound = camera | ExtraActions(extra);
         *actions |= bound;
         if (bound & (Up | Right | Down | Left)) { // walk at full speed like the arrow keys; a deflected stick still overrides this
             movement[0] = ((bound & Right) ? 0x8000 : 0) - ((bound & Left) ? 0x8000 : 0);
@@ -72,7 +113,7 @@ namespace Controller
     {
         uint64_t sources = valid ? buttons : 0;
         DWORD now = GetTickCount();
-        uint16_t navigation = valid ? (*directions & (Up | Down)) | ((sources >> 32 & 1) ? Up : 0) | ((sources >> 32 & 4) ? Down : 0) : 0;
+        uint16_t navigation = valid ? (*directions | ExtraActions((sources >> 32) & 15)) & (Up | Down) : 0;
         uint16_t down = navigation | (*actions & Cancel) |
             ((sources & 1) ? Jump : 0) | ((sources & 0x80) ? Menu : 0);
         menu.pressed = menu.active ? down & ~menu.previous : 0;
@@ -117,9 +158,12 @@ namespace Controller
         return key;
     }
 
-    const char* __cdecl BindingName(int key)
+    const char* __cdecl BindingName(int key, uint32_t action)
     {
         static const char* names[] = {"dpad up", "dpad right", "dpad down", "dpad left", "l trigger", "r trigger"};
+        if (key == -1)
+            for (int i = 0; i < 4; i++)
+                if (action == (unsigned)(Up << i) && (ExtraActions(1u << i) & action)) return names[i];
         return key >= DpadUp && key <= RightTrigger ? names[key - DpadUp] : bindingName(key);
     }
 
