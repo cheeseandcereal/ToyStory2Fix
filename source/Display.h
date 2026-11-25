@@ -33,11 +33,14 @@ namespace Display
 
     Driver** drivers;
     Driver** selectedDriver;
+    bool widescreen, originalActivationRange;
     bool fullscreen = true;
     int width, height; // 0 = use the monitor's size
     int (__cdecl* initDisplay)(HWND, void*, void*, void*, uint32_t);
     uint8_t** context; // the game's display context
     WNDPROC wndProc;
+
+    void ApplyWidescreen(uint32_t renderWidth, uint32_t renderHeight);
 
     // Replaces the picker dialog: primary driver, first hardware device able to render the desktop mode in 32-bit windowed mode
     void __cdecl SelectDevice()
@@ -137,7 +140,12 @@ namespace Display
                 taskbar->Release();
             }
         }
-        return initDisplay(hwnd, driver, device, mode, flags);
+        int result = initDisplay(hwnd, driver, device, mode, flags);
+        if (result >= 0 && widescreen) {
+            const auto* renderSize = (const uint32_t*)(*context + 0x08); // backbuffer width and height
+            ApplyWidescreen(renderSize[0], renderSize[1]);
+        }
+        return result;
     }
 
     // Replaces GetClientRect(hwnd, &context->source): the back buffer and Blt source use the configured size

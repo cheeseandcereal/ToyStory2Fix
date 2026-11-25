@@ -6,27 +6,19 @@
 #include <cfloat>
 
 uintptr_t sub_490860_addr;
-uintptr_t sub_49D910_addr;
 TIMECAPS tc;
 LARGE_INTEGER Frequency;
 LARGE_INTEGER PreviousTime, CurrentTime, ElapsedMicroseconds;
 int sleepTime;
 int framerateFactor;
 
-struct Variables
-{
-    uint32_t nWidth;
-    uint32_t nHeight;
-    float fAspectRatio;
-    float fScaleValue;
-    uint32_t* speedMultiplier;
-    bool* isDemoMode;
-} Variables;
+uint32_t* speedMultiplier;
+bool* isDemoMode;
 
 namespace Sky
 {
     float* imageWidth; // the level's sky image width; a tile spans textureWidth / imageWidth of the screen width
-    float narrowing = 1.0f; // (4/3) / (width / height)
+    float narrowing; // (4/3) / (width / height)
     float tileDivisor, scroll; // read by the game: imageWidth adjusted for the tile width, screen widths scrolled per full turn
     const float pitchDivisor = 0.75f * 3.0f / (4.0f * (float)M_PI); // replaces aspect * 3/(4 pi): the vertical view is unchanged
     void (__cdecl* update)(int pitch, int yaw);
@@ -34,8 +26,26 @@ namespace Sky
     void __cdecl Update(int pitch, int yaw)
     {
         tileDivisor = *imageWidth / narrowing;
-        scroll = 4.0f * (float)M_PI / 3.0f * narrowing;
         update(pitch, yaw);
+    }
+}
+
+namespace Frustum
+{
+    struct Camera { float matrix[16], fov, aspect; };
+    struct SpherePlanes { float planes[6][4]; }; // the sphere test reads planes 2-7 of the eight camera planes
+    const SpherePlanes* renderPlanes;
+    SpherePlanes gameplayPlanes;
+    void (__cdecl* build)(Camera*);
+
+    void __cdecl Build(Camera* camera)
+    {
+        const float aspect = camera->aspect;
+        camera->aspect = 0.75f;
+        build(camera);
+        gameplayPlanes = *renderPlanes;
+        camera->aspect = aspect;
+        build(camera);
     }
 }
 
@@ -56,10 +66,10 @@ int __cdecl sub_490860(int a1) {
 
     framerateFactor = ((int)ElapsedMicroseconds.QuadPart / 16667) + 1;
     // Demo mode needs 30fps maximum
-    if (*Variables.isDemoMode && framerateFactor < 2)
+    if (*isDemoMode && framerateFactor < 2)
         framerateFactor = 2;
 
-    *Variables.speedMultiplier = std::clamp(framerateFactor, 1, 3);
+    *speedMultiplier = std::clamp(framerateFactor, 1, 3);
 
     sleepTime = 0;
     // Loop until next frame due
@@ -76,29 +86,44 @@ int __cdecl sub_490860(int a1) {
     return (int)(PreviousTime.QuadPart / 1000);
 }
 
-int sub_49D910() {
-    auto _sub_49D910 = (int(*)()) sub_49D910_addr;
+void Display::ApplyWidescreen(uint32_t renderWidth, uint32_t renderHeight)
+{
+    const float aspect = float(renderWidth) / float(renderHeight);
+    const float cameraAspect = 1.0f / aspect;
+    auto pattern = hook::pattern("C7 40 44 00 00 40 3F"); //4CE08F
+    injector::WriteMemory(pattern.get_first(3), cameraAspect, true); // mov [eax+44h], height/width
 
-    /* FIX WIDESCREEN */
-    // this code can't be in Init() because width/height are not set at first
+    // Match the tile width, scroll per turn and vertical pitch on a 4:3 screen of the same height.
+    Sky::narrowing = (4.0f / 3.0f) / aspect;
+    Sky::scroll = 4.0f * (float)M_PI / 3.0f * Sky::narrowing;
+    pattern = hook::pattern("D8 35 ? ? ? ? 8B 10 83 C4 18"); //48F295
+    Sky::imageWidth = *pattern.get_first<float*>(2);
+    injector::WriteMemory(pattern.get_first(2), &Sky::tileDivisor, true); // fdiv [imageWidth]
+    pattern = hook::pattern("D8 0D ? ? ? ? D9 1D ? ? ? ? D9 05 ? ? ? ? D8 05"); //48F323
+    injector::WriteMemory(pattern.get_first(2), &Sky::scroll, true); // fmul [4 pi / 3]
+    pattern = hook::pattern("D9 42 44 D8 0D ? ? ? ? D8 3D ? ? ? ? DB 05"); //48F3B4
+    injector::WriteMemory<uint16_t>(pattern.get_first(0), 0x05D9, true); // fld [camera aspect]; fmul [3 / (4 pi)] -> fld [pitchDivisor]
+    injector::WriteMemory(pattern.get_first(2), &Sky::pitchDivisor, true);
+    injector::MakeNOP(pattern.get_first(6), 3);
+    pattern = hook::pattern("50 51 E8 ? ? ? ? 6A 00 E8 ? ? ? ? 6A 01 E8"); //441250
+    Sky::update = injector::MakeCALL(pattern.get_first(2), Sky::Update).get();
 
-    /* Set width and height */
-    auto pattern = hook::pattern("8B 15 ? ? ? ? 89 4C 24 08 89 44 24 0C"); //4B5672
-    uint32_t* resolution = *(uint32_t**)pattern.get_first(2); // width, height
-    Variables.nWidth = resolution[0];
-    Variables.nHeight = resolution[1];
-    Variables.fAspectRatio = float(Variables.nWidth) / float(Variables.nHeight);
-    Variables.fScaleValue = 1.0f / Variables.fAspectRatio;
-    Sky::narrowing = (4.0f / 3.0f) / Variables.fAspectRatio;
+    if (!originalActivationRange || cameraAspect == 0.75f) return;
 
-    /* Fix 3D stretch */
-    pattern = hook::pattern("C7 40 44 00 00 40 3F"); //4CE80F
-    injector::WriteMemory<float>(pattern.get_first(3), Variables.fScaleValue, true); // mov [eax+44h], 0.75 -> height/width
+    // Actors and grapple targets share this sphere test. World geometry uses a separate one.
+    pattern = hook::pattern("E8 ? ? ? ? 83 C4 08 A9 55 55 55 55 75 04 80 4E 40 01"); //447CEA
+    auto sphereTest = injector::GetBranchDestination(pattern.get_first(0));
+    auto planeOperand = sphereTest + 0x19; // mov ebx, first tested plane
+    Frustum::renderPlanes = injector::ReadMemory<Frustum::SpherePlanes*>(planeOperand);
+    injector::WriteMemory(planeOperand, &Frustum::gameplayPlanes, true);
+    pattern = hook::pattern("E8 ? ? ? ? 83 C4 1C 5F 5E 81 C4 C0 00 00 00 C3"); //4BBBE8
+    Frustum::build = injector::MakeCALL(pattern.get_first(0), Frustum::Build).get();
 
-    return _sub_49D910();
+    // The respawn sight test divides by half the screen width on both axes.
+    static const int32_t respawnHalfWidth = std::max<uint32_t>(1, renderHeight * 2 / 3);
+    pattern = hook::pattern("C1 E0 08 99 F7 3D ? ? ? ? 8B D8 8B 44 24 10"); //448FC3
+    injector::WriteMemory(pattern.get_first(6), &respawnHalfWidth, true);
 }
-
-
 
 DWORD WINAPI Init(LPVOID bDelay)
 {
@@ -122,9 +147,9 @@ DWORD WINAPI Init(LPVOID bDelay)
         QueryPerformanceFrequency(&Frequency);
 
         pattern = hook::pattern("8B 0D ? ? ? ? 2B F1 3B"); //4011DF
-        Variables.speedMultiplier = *(uint32_t**)pattern.get_first<uint32_t**>(2);
+        speedMultiplier = *pattern.get_first<uint32_t*>(2);
         pattern = hook::pattern("39 3D ? ? ? ? 75 27"); //403C3A
-        Variables.isDemoMode = *(bool**)pattern.get_first<bool*>(2);
+        isDemoMode = *pattern.get_first<bool*>(2);
 
         pattern = hook::pattern("C7 05 ? ? ? ? 00 00 00 00 E8 ? ? ? ? E8 ? ? ? ? 33"); //49BBD8
         sub_490860_addr = ((uintptr_t)pattern.get_first(15) + *pattern.get_first<uintptr_t>(11));
@@ -150,6 +175,8 @@ DWORD WINAPI Init(LPVOID bDelay)
     injector::MakeCALL(pattern.get_first(0), Display::SelectDevice);
 
     /* Render at a fixed size into a borderless fullscreen or resizable window */
+    Display::widescreen = iniReader.ReadBoolean(INI_KEY, "Widescreen", true);
+    Display::originalActivationRange = iniReader.ReadBoolean(INI_KEY, "OriginalActivationRange", true);
     Display::fullscreen = iniReader.ReadBoolean(INI_KEY, "Fullscreen", true);
     Display::width = iniReader.ReadInteger(INI_KEY, "ResolutionWidth", 0); // "auto" reads as 0
     Display::height = iniReader.ReadInteger(INI_KEY, "ResolutionHeight", 0);
@@ -212,26 +239,6 @@ DWORD WINAPI Init(LPVOID bDelay)
         injector::MakeNOP(pattern.get_first(10), 4);
         pattern = hook::pattern("8B 44 24 04 83 F8 02 7F 08 85 C0 7D 09"); //4CDD10
         injector::WriteMemory<uint8_t>(pattern.get_first(7), 0xEB, true); // jg -> jmp: force high detail level regardless of saved graphics setting
-    }
-
-    /* Fix widescreen once game loop begins */
-    if (iniReader.ReadBoolean(INI_KEY, "Widescreen", true)) {
-        pattern = hook::pattern("8D 44 24 10 50 57 E8 ? ? ? ? 83"); //4317EC
-        sub_49D910_addr = ((uintptr_t)pattern.get_first(11) + *pattern.get_first<uintptr_t>(7));
-        injector::MakeCALL(pattern.get_first(6), sub_49D910);
-
-        // Sky backdrop: tile width, scroll per turn and pitch divisor as on a 4:3 screen of the same height
-        pattern = hook::pattern("D8 35 ? ? ? ? 8B 10 83 C4 18"); //48F295
-        Sky::imageWidth = *pattern.get_first<float*>(2);
-        injector::WriteMemory(pattern.get_first(2), &Sky::tileDivisor, true); // fdiv [imageWidth]
-        pattern = hook::pattern("D8 0D ? ? ? ? D9 1D ? ? ? ? D9 05 ? ? ? ? D8 05"); //48F323
-        injector::WriteMemory(pattern.get_first(2), &Sky::scroll, true); // fmul [4 pi / 3]
-        pattern = hook::pattern("D9 42 44 D8 0D ? ? ? ? D8 3D ? ? ? ? DB 05"); //48F3B4
-        injector::WriteMemory<uint16_t>(pattern.get_first(0), 0x05D9, true); // fld [camera aspect]; fmul [3 / (4 pi)] -> fld [pitchDivisor]
-        injector::WriteMemory(pattern.get_first(2), &Sky::pitchDivisor, true);
-        injector::MakeNOP(pattern.get_first(6), 3);
-        pattern = hook::pattern("50 51 E8 ? ? ? ? 6A 00 E8 ? ? ? ? 6A 01 E8"); //441250
-        Sky::update = injector::MakeCALL(pattern.get_first(2), Sky::Update).get();
     }
 
     /* Fix texture-mapping bugs */
