@@ -51,7 +51,7 @@ namespace Frustum
 
 void UpdateElapsedMicroseconds() {
     QueryPerformanceCounter(&CurrentTime);
-    ElapsedMicroseconds.QuadPart = CurrentTime.QuadPart - PreviousTime.QuadPart;
+    ElapsedMicroseconds.QuadPart = std::min<LONGLONG>(CurrentTime.QuadPart - PreviousTime.QuadPart, Frequency.QuadPart);
     ElapsedMicroseconds.QuadPart *= 1000000;
     ElapsedMicroseconds.QuadPart /= Frequency.QuadPart;
 }
@@ -69,17 +69,18 @@ int __cdecl sub_490860(int a1) {
     if (*isDemoMode && framerateFactor < 2)
         framerateFactor = 2;
 
-    *speedMultiplier = std::clamp(framerateFactor, 1, 3);
+    framerateFactor = std::clamp(framerateFactor, 1, 3);
+    *speedMultiplier = framerateFactor;
 
     sleepTime = 0;
     // Loop until next frame due
-    do {
+    while (ElapsedMicroseconds.QuadPart < 16667 * framerateFactor) {
         sleepTime = (16949 * framerateFactor - (uint32_t)ElapsedMicroseconds.QuadPart) / 1000; // calculate sleep time, 16949 µs = 59 fps (to limit frame drops)
         sleepTime = ((sleepTime / tc.wPeriodMin) * tc.wPeriodMin) - tc.wPeriodMin; // truncate to multiple of period
         if (sleepTime > 0)
             Sleep(sleepTime); // sleep to avoid wasted CPU
         UpdateElapsedMicroseconds();
-    } while (ElapsedMicroseconds.QuadPart < 16667 * framerateFactor);
+    }
 
     QueryPerformanceCounter(&PreviousTime);
     timeEndPeriod(tc.wPeriodMin);
