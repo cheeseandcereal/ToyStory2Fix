@@ -5,7 +5,6 @@
 #include <shellapi.h>
 #include <cfloat>
 
-uintptr_t sub_490860_addr;
 TIMECAPS tc;
 LARGE_INTEGER Frequency;
 LARGE_INTEGER PreviousTime, CurrentTime, ElapsedMicroseconds;
@@ -56,15 +55,16 @@ void UpdateElapsedMicroseconds() {
     ElapsedMicroseconds.QuadPart /= Frequency.QuadPart;
 }
 
-int __cdecl sub_490860(int a1) {
+int __cdecl DoFrameDelay(int a1) {
     timeBeginPeriod(tc.wPeriodMin);
 
+    const LONGLONG lag = CurrentTime.QuadPart - PreviousTime.QuadPart; // how far the previous call ended behind schedule; read before either timestamp changes
     if (PreviousTime.QuadPart == 0)
         QueryPerformanceCounter(&PreviousTime); // initialise
 
     UpdateElapsedMicroseconds();
 
-    framerateFactor = ((int)ElapsedMicroseconds.QuadPart / 16667) + 1;
+    framerateFactor = (int)ElapsedMicroseconds.QuadPart / 16667; // ticks since the frame's scheduled start
     // Demo mode needs 30fps maximum
     if (*isDemoMode && framerateFactor < 2)
         framerateFactor = 2;
@@ -82,7 +82,9 @@ int __cdecl sub_490860(int a1) {
         UpdateElapsedMicroseconds();
     }
 
-    QueryPerformanceCounter(&PreviousTime);
+    PreviousTime.QuadPart += (16667 * framerateFactor * Frequency.QuadPart + 999999) / 1000000; // scheduled start of the next frame, rounded up to a counter unit
+    if (ElapsedMicroseconds.QuadPart >= 16667 * (framerateFactor + 1))
+        PreviousTime.QuadPart = CurrentTime.QuadPart - lag; // a tick or more behind: restart the schedule, keeping only the previous call's lag
     timeEndPeriod(tc.wPeriodMin);
     return (int)(PreviousTime.QuadPart / 1000);
 }
@@ -153,12 +155,11 @@ DWORD WINAPI Init(LPVOID bDelay)
         isDemoMode = *pattern.get_first<bool*>(2);
 
         pattern = hook::pattern("C7 05 ? ? ? ? 00 00 00 00 E8 ? ? ? ? E8 ? ? ? ? 33"); //49BBD8
-        sub_490860_addr = ((uintptr_t)pattern.get_first(15) + *pattern.get_first<uintptr_t>(11));
-        injector::MakeCALL(pattern.get_first(10), sub_490860);
+        injector::MakeCALL(pattern.get_first(10), DoFrameDelay);
         pattern = hook::pattern("83 C4 08 6A 01 E8 ? ? ? ?"); //441906
-        injector::MakeCALL(pattern.get_first(5), sub_490860);
+        injector::MakeCALL(pattern.get_first(5), DoFrameDelay);
         pattern = hook::pattern("6A 00 E8 ? ? ? ? 6A 01 E8 ? ? ? ? 83"); //4419F4
-        injector::MakeCALL(pattern.get_first(2), sub_490860);
+        injector::MakeCALL(pattern.get_first(2), DoFrameDelay);
     }
 
 
