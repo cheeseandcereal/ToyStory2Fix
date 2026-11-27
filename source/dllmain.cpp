@@ -276,8 +276,17 @@ DWORD WINAPI Init(LPVOID bDelay)
     /* Fix broken disk launcher at 60 FPS */
     if (iniReader.ReadBoolean(INI_KEY, "DiskFix", true)) {
         pattern = hook::pattern("A1 ?? ?? ?? ?? 0F AF C1 99 F7 7C 24 18"); //411099
-        char diskFix[] = {0xB8, 0x02, 0x00, 0x00, 0x00};
-        injector::WriteMemoryRaw(pattern.get_first(0), diskFix, sizeof(diskFix), true);
+        static auto frameDelta = *pattern.get_first<const uint32_t*>(1);
+        pattern = hook::pattern("89 44 24 18 C7 44 24 14 06 00 00 00"); //411068
+        struct DiskYawDivisor
+        {
+            void operator()(injector::reg_pack& regs)
+            {
+                *reinterpret_cast<uint32_t*>(regs.esp + 0x18) = regs.eax - 2 + *frameDelta;
+                *reinterpret_cast<uint32_t*>(regs.esp + 0x14) = 6; // disk movement scale
+            }
+        };
+        injector::MakeInline<DiskYawDivisor>(pattern.get_first(0), pattern.get_first(12));
     }
 
     /* Fix fast Zurg and other flying enemies at 60 FPS */
