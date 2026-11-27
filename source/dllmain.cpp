@@ -119,6 +119,65 @@ __declspec(naked) void CoinFloorTest() // no stack use: later in the frame the r
     }
 }
 
+namespace SteepFloor
+{
+    struct Contact { uint32_t face; const uint8_t* record; int16_t unused[11], push[3], unused2[2], platform; }; // push: for Buzz's next update; platform: the one under him, or -1
+    const Contact* contact;
+    const uint8_t* meshTypes;
+    int passLength;
+
+    // The normal of the static floor face that Buzz last touched, or null for a platform's face
+    const int16_t* FloorNormal()
+    {
+        const int type = *reinterpret_cast<const int16_t*>(meshTypes + (contact->face & 0x7FF) * 0x34);
+        if ((type != 6 && type != 7) || !contact->record) return nullptr;
+        return reinterpret_cast<const int16_t*>(contact->record + ((contact->face & 0x4000) ? 0x26 : 0x20));
+    }
+
+    void __fastcall AdjustSweep(int32_t* velocity, int16_t* move)
+    {
+        if (*speedMultiplier != 1) return;
+        const auto n = FloorNormal();
+        if (!n || n[1] <= -12000 || n[1] >= -8192) return;
+
+        // The game's signed steep push, before platform motion adds to the same velocity.
+        const int divisor = n[1] * (3200 + passLength) / 32;
+        const int pushX = -4096 * n[0] / divisor, pushZ = -4096 * n[2] / divisor;
+        // One tick sweeps half the horizontal push of two ticks. Adjust Y to preserve separation along the floor normal.
+        const int removedX = pushX - pushX / 2, removedZ = pushZ - pushZ / 2;
+        const int sweepX = move[0] - removedX;
+        const int sweepY = move[1] + (removedX * n[0] + removedZ * n[2]) / n[1];
+        const int sweepZ = move[2] - removedZ;
+        if (sweepX < INT16_MIN || sweepX > INT16_MAX || sweepY < INT16_MIN || sweepY > INT16_MAX ||
+            sweepZ < INT16_MIN || sweepZ > INT16_MAX) return;
+
+        // The game divides movement by elapsed ticks for velocity. At twice the update rate, a quarter push gives the same acceleration.
+        velocity[0] += pushX / 4 - pushX;
+        velocity[2] += pushZ / 4 - pushZ;
+        move[0] = static_cast<int16_t>(sweepX);
+        move[1] = static_cast<int16_t>(sweepY);
+        move[2] = static_cast<int16_t>(sweepZ);
+    }
+
+    __declspec(naked) void BeginSweep()
+    {
+        __asm {
+            cmp dword ptr [esp + 90h], 0       // unsplit pass
+            mov [esp + 90h], edx               // replaced instruction: reuse the pass argument for the loop count
+            jne done
+            test edi, edi                      // Buzz's collision state
+            jne done
+            cmp byte ptr [ebp + 1], 1          // previous floor contact
+            jne done
+            mov ecx, ebx                       // full velocity
+            lea edx, [esp + 5Ch]               // local sweep
+            jmp AdjustSweep
+        done:
+            ret
+        }
+    }
+}
+
 void (__cdecl* pushBuzz)(int index, int x, int y, int z);
 int16_t* pendingPush; // three words: the push that Buzz's next update applies
 int16_t pushed[3]; // the part of it that came through PushBuzz
@@ -171,6 +230,186 @@ namespace BuzzActor
         if (haveState)
             std::memcpy(buzzState, actor, sizeof(buzzState));
         setSkewPhase(phase);
+    }
+}
+
+namespace TwoTickStep
+{
+    // At 30 FPS the game moves Buzz two ticks per update, and the slope code's fixed-size terms (footing probe and offset, steep push) fit that length.
+    // In a chain frames pair up: the first runs the game's update with two ticks and shows Buzz halfway, the second runs none and shows him at its end.
+    struct Platform { int32_t origin[3]; int16_t angle[3], unused, velocity[3], stepVelocity[3], turn[3], stepTurn[3]; void* face; int16_t mesh; uint16_t flags; };
+    uint16_t *input, *previousInput; // the game's input words: this frame's after its masking, and the last frame's
+    const uint32_t* actionState; // Buzz's state as his last update found it: bit 0 support, bit 5 a long fall or its landing, bit 16 a slide surface
+    int32_t* stepEffects; // the frame's footstep and landing effects: Buzz's update clears them, then sets bit 2 on a slide
+    uint8_t* twoTickPulse; // how often the game's two-tick period ended in the last frame, which Buzz's update reads
+    Platform* platforms; // 32
+    const int16_t* reach; // the platforms that Buzz's last collision pass found within his reach
+    const int32_t* reachCount;
+    int16_t* shadowCount; // of the frame's shadow records
+    void (__cdecl* handleGameplay)(uint8_t* buzz);
+    void (__cdecl* queueShadow)(int x, int floorY, int z, int size);
+    void* afterGameplay; // the game's instruction after its call of handleGameplay
+    bool chain; // pairs go on in the air and on any static floor that slides Buzz
+    bool launch; // this frame's update is to launch a Jump, which starts a chain
+    bool pair; // a pair is under way: the next frame without an update completes it
+    bool skipped; // the last frame ran no update
+    const uint8_t periods[] = { 2, 3, 4, 5, 6, 7, 8, 16, 32, 64 }; // of the game's tick counts, of which tickParity is the first
+    uint8_t clock[sizeof(periods)]; // those counts after this frame
+    uint16_t updateInput, frameInput; // the input of the last update, and the game's previous input while an update runs
+    uint16_t jumpTap; // Jump went down on the frame without an update, after an update that had it up
+    uint32_t frameTicks;
+    uint8_t framePulse; // the frame's delta and two-tick pulse while an update runs
+    int32_t last[3], end[3]; // Buzz's position as the last frame left it, and where the pair's update put him
+    int32_t floorY; // his floor height before the update
+    int16_t queued; // the shadow count before the update
+
+    // The game reads stack words that it has not written. The hook is entered by a jump and its C++ runs on this stack, so the game's stays as it is.
+    uint32_t stack[4096];
+    void* stackTop = stack + 4096;
+    void* gameStack;
+
+    // A frame without an update moves the platforms without Buzz's sweep, which pushes and carries him.
+    // It must not follow an update that found a platform under him, nor move a platform within his reach.
+    bool PlatformNear()
+    {
+        if (SteepFloor::contact->platform != -1) return true;
+        for (int i = 0; i < *reachCount; ++i) {
+            const auto& platform = platforms[reach[i]];
+            if ((platform.flags & 0x80) || ((platform.flags & 8) && (platform.turn[0] || platform.turn[1] || platform.turn[2]))) return true;
+        }
+        return false;
+    }
+
+    // Starts, keeps or ends the chain. Returns whether this frame's update can be the first of a pair.
+    bool UpdateChain(const uint8_t* buzz)
+    {
+        // A chain ends with any button but Jump and the menu and camera buttons 0x309. Buzz's update does not read those four, which MainLoop leaves in a locked Buzz's input.
+        // The first-person view, ledges, ziplines, poles, swings and gadgets keep the game's own updates. So do a conveyor or fan push, sized for the frame's ticks, and a platform.
+        const auto push = SteepFloor::contact->push;
+        if ((*input & ~(Controller::Jump | 0x309)) || (*actionState & ~0x10021) || push[0] || push[1] || push[2] || PlatformNear())
+            return chain = false;
+        const int jump = *reinterpret_cast<const int16_t*>(buzz + 0x8C), grace = *reinterpret_cast<const int16_t*>(buzz + 0x9C);
+        if (*reinterpret_cast<const uint16_t*>(buzz + 0x8E) || grace > 0) { // floor contact or support grace
+            const auto normal = SteepFloor::FloorNormal();
+            if (!normal || !((normal[0] >> 9) || (normal[2] >> 9))) // a footing hit moves Buzz by these
+                return chain = false;
+            // Below the game's steep limit one tick per update stands and slides as two ticks do, but lands a Jump elsewhere.
+            // A chain starts there with the update that launches one: the game does in these jump states with support grace.
+            if (!chain && normal[1] <= -12000)
+                return launch = (*input & Controller::Jump) && grace > 0 && (jump == 0 || jump == 2 || jump == 3);
+            chain = true;
+        }
+        return chain;
+    }
+
+    // What the rest of a frame needs from Buzz's update
+    void SkipUpdate(const int32_t* position)
+    {
+        *stepEffects &= 4;
+        queueShadow(position[0], position[0x84 / 4], position[2], 100);
+        // Buzz's collision step moves the platforms. Move each by its velocity and turn, as that step moves a platform out of his reach.
+        const auto meshes = const_cast<uint8_t*>(SteepFloor::meshTypes) - 0x2C; // 0x34 bytes each: the origin, and the bounds' minimum at 0x14
+        for (auto platform = platforms; platform != platforms + 32; ++platform) {
+            if (platform->mesh <= 0) continue; // a descriptor without a mesh has -1
+            const auto origin = reinterpret_cast<int32_t*>(meshes + platform->mesh * 0x34);
+            for (int axis = 0; axis < 3; ++axis) {
+                if (platform->flags & 0x80) { // moving
+                    origin[axis] += platform->velocity[axis];
+                    if (axis != 1) origin[5 + axis] += platform->velocity[axis];
+                }
+                if (platform->flags & 8) // turning
+                    platform->angle[axis] += platform->turn[axis];
+            }
+        }
+    }
+
+    // Before the game's call of Buzz's update. Returns whether the update runs on this frame.
+    bool Begin()
+    {
+        const auto buzz = const_cast<uint8_t*>(BuzzActor::actor);
+        const auto position = reinterpret_cast<int32_t*>(buzz);
+        // A restored state: the game's tick counts are not the ones that the last frame left. What follows then depends on the game's state alone.
+        const bool restored = std::memcmp(tickParity, clock, sizeof(clock)) != 0;
+        // A teleport or a respawn: Buzz is not where the last frame left him. That frame starts no pair.
+        const bool moved = !restored && std::memcmp(position, last, sizeof(last)) != 0;
+        if (restored || moved)
+            pair = chain = skipped = false;
+        uint32_t ticks = frameTicks = *speedMultiplier;
+        for (size_t i = 0; i < sizeof(clock); ++i)
+            clock[i] = (tickParity[i] + ticks) % periods[i];
+        if (pair) {
+            std::memcpy(position, end, sizeof(end));
+            if (!PlatformNear()) --ticks; // a platform that started to move after the update: this frame runs one too
+        }
+        std::memcpy(last, position, sizeof(last));
+        pair = ticks && !moved && UpdateChain(buzz) && ticks == 1; // a frame of two or three ticks starts no pair, but it can start a chain
+        if (!ticks) {
+            SkipUpdate(position);
+            skipped = true;
+            jumpTap = *input & ~updateInput & Controller::Jump;
+            return false;
+        }
+        *speedMultiplier = pair ? 2 : ticks; // a dropped frame runs its remaining ticks
+        framePulse = *twoTickPulse;
+        if (pair) *twoTickPulse = 1; // as after a frame of two ticks
+        frameInput = *previousInput;
+        if (skipped) {
+            *previousInput = updateInput; // the game reads input once per update: a press on the frame without one stays a press
+            if (buzz[0x40] & 4) jumpTap = 0; // Buzz was locked since that frame: MainLoop has masked this frame's input
+            jumpTap &= ~*input;
+            *input |= jumpTap; // the game reads Jump as a level: a tap within that frame is down for this update
+        }
+        floorY = position[0x84 / 4];
+        queued = *shadowCount;
+        return true;
+    }
+
+    // After the update
+    void End()
+    {
+        const auto position = reinterpret_cast<int32_t*>(const_cast<uint8_t*>(BuzzActor::actor));
+        *speedMultiplier = frameTicks;
+        *twoTickPulse = framePulse;
+        if (skipped) {
+            *previousInput = frameInput | (*previousInput & ~updateInput); // with what the update marked in it as handled
+            *input &= ~jumpTap;
+        }
+        skipped = false;
+        updateInput = *input;
+        chain = chain || (launch && reinterpret_cast<const int16_t*>(position)[0x8C / 2] == 1); // the jump state of a launch
+        launch = false;
+        if (pair) {
+            std::memcpy(end, position, sizeof(end));
+            // An update that put Buzz on a ledge, a zipline, a pole or a swing moved him before its sweep: he shows at its end at once.
+            if (!std::memcmp(position + 0x5C / 4, last, sizeof(last))) { // where the sweep began
+                for (int axis = 0; axis < 3; ++axis)
+                    position[axis] = last[axis] + (end[axis] - last[axis]) / 2;
+                if (*shadowCount > queued) { // his shadow, which the update queued at its end: queue it where he shows, on a floor halfway
+                    *shadowCount = queued;
+                    queueShadow(position[0], position[0x84 / 4] - (position[0x84 / 4] - floorY) / 2, position[2], 100);
+                }
+            }
+        }
+        std::memcpy(last, position, sizeof(last));
+    }
+
+    __declspec(naked) void Hook()
+    {
+        __asm {
+            mov gameStack, esp
+            mov esp, stackTop
+            call Begin
+            mov esp, gameStack
+            test al, al
+            jz done
+            call dword ptr [handleGameplay] // at the stack pointer of the game's call, with its argument
+            mov gameStack, esp
+            mov esp, stackTop
+            call End
+            mov esp, gameStack
+        done:
+            jmp dword ptr [afterGameplay]
+        }
     }
 }
 
@@ -275,6 +514,7 @@ DWORD WINAPI Init(LPVOID bDelay)
     speedMultiplier = *pattern.get_first<uint32_t*>(2);
     pattern = hook::pattern("8A 0D ? ? ? ? 53 02 C8 33 DB 32 D2 80 F9 02"); //4A2965
     tickParity = *pattern.get_first<const uint8_t*>(2);
+    TwoTickStep::twoTickPulse = *pattern.get_first<uint8_t*>(0x17); // mov [pulse],dl
 
     pattern = hook::pattern("FF 15 ? ? ? ? 2B 05 ? ? ? ? 50 E8 ? ? ? ? 83 C4 04"); //47F00E
     Slide::startTime = *pattern.get_first<const uint32_t*>(8);
@@ -545,6 +785,64 @@ DWORD WINAPI Init(LPVOID bDelay)
         injector::MakeJMP(pattern.get_first(0), CoinFloorTest); // replaces shl eax, 5; add eax, edx
         pattern = hook::pattern("3D 00 01 00 00 7D 06 66 C7 46 24 00 00"); //411A35
         injector::WriteMemory<uint8_t>(pattern.get_first(5), 0xEB, true); // jge -> jmp: a slow rebound does not end the coin (updates of changing length can cause one)
+    }
+
+    /* Fix Buzz sliding fast on slopes at 60 FPS */
+    if (iniReader.ReadBoolean(INI_KEY, "SlopeFix", true)) {
+        struct FootingOffset
+        {
+            void operator()(injector::reg_pack& regs)
+            {
+                // Each footing hit adds the floor normal's X and Z, shifted right by 9, to Buzz's movement: a step sized for two ticks.
+                // An update gets half of it per tick, rounded down, or up when the game's tick count is odd: every two ticks add the whole step.
+                const int ticks = *speedMultiplier, odd = *tickParity;
+                auto scale = [=](int16_t normal) { return std::min<int>((((normal >> 9) * ticks + odd) >> 1) * 512, INT16_MAX); };
+                auto secondZ = reinterpret_cast<int16_t*>(regs.esp + 0x2A);
+                regs.eax = scale(regs.eax); // X
+                regs.ebp = scale(regs.ebp); // Z of the floor's first triangle
+                *secondZ = scale(*secondZ); // Z of its second triangle
+                regs.ecx = *reinterpret_cast<uint32_t*>(regs.esp + 0x94); // replaced instruction
+            }
+        };
+        pattern = hook::pattern("66 8B 44 24 20 8B 8C 24 94 00 00 00"); //48423D
+        injector::MakeInline<FootingOffset>(pattern.get_first(5), pattern.get_first(12));
+        pattern = hook::pattern("66 8B 44 24 26 8B 8C 24 94 00 00 00"); //48429B
+        injector::MakeInline<FootingOffset>(pattern.get_first(5), pattern.get_first(12));
+
+        pattern = hook::pattern("8B 8F ? ? ? ? 8B C1 25 FF 07 00 00 8D 14 40 8D 04 90 C1 E0 02 66 83 B8 ? ? ? ? 08"); //4844B6
+        SteepFloor::contact = *pattern.get_first<const SteepFloor::Contact*>(2);
+        SteepFloor::meshTypes = *pattern.get_first<const uint8_t*>(25);
+        pattern = hook::pattern("8D 04 80 8D 04 80 8D 04 80 C1 E0 06 99 81 E2 FF 0F 00 00"); //4848C6
+        // The three LEAs multiply EAX by 125. Save the original length of every pass before the platform update.
+        uint8_t saveLength[] = {0x89, 0x35, 0, 0, 0, 0, 0x6B, 0xC0, 125}; // mov [passLength], esi; imul eax, eax, 125
+        const auto length = &SteepFloor::passLength;
+        std::memcpy(saveLength + 2, &length, sizeof(length));
+        injector::WriteMemoryRaw(pattern.get_first(), saveLength, sizeof(saveLength), true);
+        pattern = hook::pattern("83 C2 03 89 94 24 8C 00 00 00 66 83 BC 24 8C 00 00 00 00"); //485431
+        injector::MakeNOP(pattern.get_first(8), 2);
+        injector::MakeCALL(pattern.get_first(3), SteepFloor::BeginSweep);
+
+        // MainLoop masks the input of a locked Buzz, clears the shadow count, then updates the cutscene and Buzz.
+        pattern = hook::pattern("66 81 25 ? ? ? ? 09 03 E8 ? ? ? ? E8 ? ? ? ? 68 ? ? ? ? E8"); //49E124
+        TwoTickStep::input = *pattern.get_first<uint16_t*>(3);
+        auto gameplayCall = pattern.get_first(24);
+        auto handleGameplay = injector::GetBranchDestination(gameplayCall, false); //436220
+        TwoTickStep::handleGameplay = handleGameplay.get();
+        TwoTickStep::stepEffects = injector::ReadMemory<int32_t*>(handleGameplay + 11); // mov [effects],ebx
+        TwoTickStep::afterGameplay = pattern.get_first(29);
+        pattern = hook::pattern("66 8B 15 ? ? ? ? 81 E2 00 04 00 00 66 85 D2 75 ? A1 ? ? ? ? 25 7F FF 0F 00"); //436860
+        TwoTickStep::previousInput = *pattern.get_first<uint16_t*>(3);
+        TwoTickStep::actionState = *pattern.get_first<const uint32_t*>(19);
+        pattern = hook::pattern("8B 46 08 8B 8E 84 00 00 00 8B 16 6A 64 50 51 52 E8"); //436AE6
+        auto queueShadow = injector::GetBranchDestination(pattern.get_first(16), false); //4857E0
+        TwoTickStep::queueShadow = queueShadow.get();
+        TwoTickStep::shadowCount = injector::ReadMemory<int16_t*>(queueShadow + 0x3D); // mov cx,[count]
+        pattern = hook::pattern("8D 14 40 8D 14 90 F6 04 95 ? ? ? ? 08 0F 84"); //4844E0
+        TwoTickStep::platforms = reinterpret_cast<TwoTickStep::Platform*>(*pattern.get_first<uint8_t*>(9) - offsetof(TwoTickStep::Platform, flags));
+        pattern = hook::pattern("8B 15 ? ? ? ? 66 8B 7E 0C 66 89 3C 55"); //484E08
+        TwoTickStep::reachCount = *pattern.get_first<const int32_t*>(2);
+        TwoTickStep::reach = *pattern.get_first<const int16_t*>(14);
+        injector::MakeJMP(gameplayCall, TwoTickStep::Hook);
     }
 
     if (iniReader.ReadBoolean(INI_KEY, "GhostTokenFix", true)) {
