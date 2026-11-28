@@ -12,6 +12,7 @@ int sleepTime;
 int framerateFactor;
 
 uint32_t* speedMultiplier;
+const uint8_t* tickParity;
 bool* isDemoMode;
 
 namespace Sky
@@ -46,6 +47,25 @@ namespace Frustum
         camera->aspect = aspect;
         build(camera);
     }
+}
+
+void (__cdecl* pushBuzz)(int index, int x, int y, int z);
+int16_t* pendingPush; // three words: the push that Buzz's next update applies
+int16_t pushed[3]; // the part of it that came through PushBuzz
+const int* pushStrength; // 4096 when full: the game scales each push by it and zeroes it when the push points into a wall that Buzz touches
+int pushStrengthStep = 256; // read by the game: what a push raises the strength by, 256 unless PushBuzz sets it
+
+// The game sizes this push for an update of two ticks. Record what it adds to the pending push, for the update that applies it.
+void __cdecl PushBuzz(int index, int x, int y, int z)
+{
+    for (int axis = 0; axis < 3; ++axis)
+        pushed[axis] -= pendingPush[axis];
+    const int periods = (*tickParity + *speedMultiplier) / 2; // two-tick periods that this update completes
+    pushStrengthStep = std::min<int>(256 * periods, 4096 - *pushStrength); // 256 per period, up to full strength
+    pushBuzz(index, x, y, z);
+    pushStrengthStep = 256;
+    for (int axis = 0; axis < 3; ++axis)
+        pushed[axis] += pendingPush[axis];
 }
 
 void UpdateElapsedMicroseconds() {
@@ -145,12 +165,15 @@ DWORD WINAPI Init(LPVOID bDelay)
     CIniReader iniReader("ToyStory2Fix.ini");
     constexpr char* INI_KEY = "ToyStory2Fix";
 
+    pattern = hook::pattern("8B 0D ? ? ? ? 2B F1 3B"); //4011DF
+    speedMultiplier = *pattern.get_first<uint32_t*>(2);
+    pattern = hook::pattern("8A 0D ? ? ? ? 53 02 C8 33 DB 32 D2 80 F9 02"); //4A2965
+    tickParity = *pattern.get_first<const uint8_t*>(2);
+
     if (iniReader.ReadBoolean(INI_KEY, "FixFramerate", true)) {
         timeGetDevCaps(&tc, sizeof(tc));
         QueryPerformanceFrequency(&Frequency);
 
-        pattern = hook::pattern("8B 0D ? ? ? ? 2B F1 3B"); //4011DF
-        speedMultiplier = *pattern.get_first<uint32_t*>(2);
         pattern = hook::pattern("39 3D ? ? ? ? 75 27"); //403C3A
         isDemoMode = *pattern.get_first<bool*>(2);
 
@@ -310,6 +333,46 @@ DWORD WINAPI Init(LPVOID bDelay)
         injector::ProtectMemory(zurgZFix, sizeof(zurgZFix), PAGE_EXECUTE_READWRITE);
         injector::MakeCALL(zurgXJump.get_first(0), zurgXFix);
         injector::MakeCALL(zurgZJump.get_first(0), zurgZFix);
+    }
+
+    /* Fix fast conveyor belts at 60 FPS */
+    if (iniReader.ReadBoolean(INI_KEY, "ConveyorFix", true)) {
+        pattern = hook::pattern("83 3D ? ? ? ? 20 75 10 68 00 04 00 00 53 53 53 E8"); //42CED7
+        for (int call : {0x11, 0x2A, 0x43, 0x60, 0x79}) // one call per belt direction
+            pushBuzz = injector::MakeCALL(pattern.get_first(call), PushBuzz).get();
+    }
+
+    if (pushBuzz) { // a push goes through PushBuzz
+        // Buzz's collision step halves the pending push when it splits an update into two passes (his own movement above 2048 units) and drops it when its search,
+        // which widens with that movement, finds no geometry. Scale the recorded push by the update's ticks over two, halved as in a two-tick update, and search at least as far.
+        pattern = hook::pattern("66 01 81 ? ? ? ? 8B C6 0F AF C3"); //48B707
+        pendingPush = *pattern.get_first<int16_t*>(3);
+        struct TwoTickPush
+        {
+            void operator()(injector::reg_pack& regs)
+            {
+                regs.ebp = regs.esi + regs.eax + 0x1880; // replaced instruction: half-width of the search
+                const int ticks = *speedMultiplier;
+                if (ticks != 2 && (pushed[0] || pushed[1] || pushed[2])) {
+                    const int length = regs.esi; // of Buzz's own movement in this pass
+                    const int passes = *reinterpret_cast<int*>(regs.esp + 0x8C) ? 2 : 1; // 2 in a split update
+                    const int twoTickPasses = length * passes * 2 / ticks > 2048 ? 2 : 1; // passes of his movement in two ticks
+                    const int ratio = 2 * passes / twoTickPasses; // passes over twoTickPasses, in halves: 1, 2 or 4
+                    for (int axis = 0; axis < 3; ++axis)
+                        pendingPush[axis] += pushed[axis] * ticks * ratio / 4 - pushed[axis]; // ticks / 2 of it, times passes over twoTickPasses
+                    regs.ebp += std::max<int>(0, length * ratio / ticks - length); // search as far as a pass of two ticks, if that is further
+                }
+                pushed[0] = pushed[1] = pushed[2] = 0;
+            }
+        };
+        pattern = hook::pattern("8D AC 06 80 18 00 00 8B 84 24 88 00 00 00"); //4848DE
+        injector::MakeInline<TwoTickPush>(pattern.get_first(0), pattern.get_first(7));
+
+        // The game raises the push strength by 256 per push, which fits an update of two ticks. Let it read the step, which PushBuzz sets for its push.
+        pattern = hook::pattern("81 C6 00 01 00 00 89 35"); //48B6EA
+        pushStrength = *pattern.get_first<const int*>(8);
+        injector::WriteMemory<uint16_t>(pattern.get_first(0), 0x3503, true); // add esi, 256 -> add esi, [pushStrengthStep]
+        injector::WriteMemory(pattern.get_first(2), &pushStrengthStep, true);
     }
 
     if (iniReader.ReadBoolean(INI_KEY, "GhostTokenFix", true)) {
