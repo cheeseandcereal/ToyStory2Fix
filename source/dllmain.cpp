@@ -4,6 +4,7 @@
 #include <mmsystem.h>
 #include <shellapi.h>
 #include <cfloat>
+#include <cstring>
 
 TIMECAPS tc;
 LARGE_INTEGER Frequency;
@@ -13,7 +14,7 @@ int framerateFactor;
 
 uint32_t* speedMultiplier;
 const uint8_t* tickParity;
-bool* isDemoMode;
+const int32_t* demoMode;
 
 namespace Sky
 {
@@ -49,6 +50,75 @@ namespace Frustum
     }
 }
 
+namespace Slide
+{
+    const uint32_t* startTime;
+    int8_t* leftSlideOperand;
+    int32_t* rightSlideOperand;
+    const uint8_t* mainLoopCall;
+    int32_t mainLoopOffset;
+    int (__cdecl* tickSlide)(int);
+    bool leftSlideVisible, rightSlideVisible;
+    ULONGLONG checkedUntil = 0;
+
+    int __cdecl TickLeftSlide(int widget)
+    {
+        const int slide = tickSlide(widget);
+        const bool visible = slide > -32 && slide <= 0; // The top is 224 - slide in the 256-unit viewport.
+        if (visible && !leftSlideVisible) {
+            const uint32_t elapsedMilliseconds = timeGetTime() - *startTime;
+            const int phase = (elapsedMilliseconds / 10000) % 3;
+            injector::WriteMemory(leftSlideOperand, int8_t(26 - (2 * phase)), true);
+            FlushInstructionCache(GetCurrentProcess(), leftSlideOperand, 1);
+        }
+        leftSlideVisible = visible;
+        return slide;
+    }
+
+    int __cdecl TickRightSlide(int widget)
+    {
+        const int slide = tickSlide(widget);
+        if (mainLoopCall && (*mainLoopCall != 0xE8 || std::memcmp(mainLoopCall + 1, &mainLoopOffset, sizeof(mainLoopOffset)) != 0))
+            checkedUntil = GetTickCount64() + 180000;
+        const bool visible = slide <= 0; // The game skips on a positive slide.
+        if (visible && !rightSlideVisible) {
+            injector::WriteMemory(rightSlideOperand, GetTickCount64() < checkedUntil ? 223 : 224, true);
+            FlushInstructionCache(GetCurrentProcess(), rightSlideOperand, sizeof(*rightSlideOperand));
+        }
+        rightSlideVisible = visible;
+        return slide;
+    }
+}
+
+void* coinFloorTest; // the game's floor test for an enemy's coin, from cmp eax, ecx on
+
+// The coin's bounce fits updates of two ticks: it rebounds from its floor with a speed that includes the gravity of both.
+// In updates of one tick, the first tick of each pair of the coin's life moves it one tick of gravity less and has no floor contact, so the second ends as an update of two ticks does.
+__declspec(naked) void CoinFloorTest() // no stack use: later in the frame the renderer reads the bytes below this stack pointer without writing them first
+{
+    __asm {
+        shl eax, 5                      // replaced instructions: eax = Y of the coin's lower edge (down is positive). ecx: Y of its floor, esi: the coin
+        add eax, edx
+        mov edx, speedMultiplier
+        cmp dword ptr [edx], 1          // ticks of the update
+        jne done
+        test byte ptr [esi + 24h], 1    // ticks left of 400: odd on a first tick
+        jz done
+        mov edx, [esi + 18h]            // gravity
+        sub eax, edx
+        sub eax, ecx                    // how far the edge is still under the floor
+        jle lift
+        cmp dword ptr [esi + 10h], 0    // speed
+        jle lift
+        add edx, eax                    // a falling coin waits on its floor
+    lift:
+        sub [esi + 4], edx              // Y
+        mov eax, ecx                    // lower edge = floor: no contact
+    done:
+        jmp dword ptr [coinFloorTest]
+    }
+}
+
 void (__cdecl* pushBuzz)(int index, int x, int y, int z);
 int16_t* pendingPush; // three words: the push that Buzz's next update applies
 int16_t pushed[3]; // the part of it that came through PushBuzz
@@ -66,6 +136,42 @@ void __cdecl PushBuzz(int index, int x, int y, int z)
     pushStrengthStep = 256;
     for (int axis = 0; axis < 3; ++axis)
         pushed[axis] += pendingPush[axis];
+}
+
+namespace BuzzActor
+{
+    const uint8_t* actor;
+    const int16_t* paused;
+    const int16_t* transition;
+    const int16_t* transitionTimer;
+    void (__cdecl* setSkewPhase)(int);
+    uint8_t buzzState[160];
+    bool gameplayUpdate, haveState;
+
+    bool InGameplay()
+    {
+        // Level entry and respawn start the timer at 90; ordinary gameplay input resumes at 60.
+        return *demoMode == 0 && *paused == 0 && *transition == 0 && *transitionTimer >= 0 && *transitionTimer <= 60;
+    }
+
+    void __cdecl UpdateGameInput()
+    {
+        gameplayUpdate = InGameplay();
+        if (haveState && gameplayUpdate && std::memcmp(buzzState, actor, sizeof(buzzState)) != 0)
+            Slide::checkedUntil = GetTickCount64() + 180000;
+        haveState = false;
+        Controller::updateGameInput();
+    }
+
+    void __cdecl SetSkewPhase(int phase)
+    {
+        // Pause and modal renders have no gameplay input call to pair with this render tail.
+        haveState = gameplayUpdate && InGameplay();
+        gameplayUpdate = false;
+        if (haveState)
+            std::memcpy(buzzState, actor, sizeof(buzzState));
+        setSkewPhase(phase);
+    }
 }
 
 void UpdateElapsedMicroseconds() {
@@ -86,7 +192,7 @@ int __cdecl DoFrameDelay(int a1) {
 
     framerateFactor = (int)ElapsedMicroseconds.QuadPart / 16667; // ticks since the frame's scheduled start
     // Demo mode needs 30fps maximum
-    if (*isDemoMode && framerateFactor < 2)
+    if (*demoMode && framerateFactor < 2)
         framerateFactor = 2;
 
     framerateFactor = std::clamp(framerateFactor, 1, 3);
@@ -170,12 +276,51 @@ DWORD WINAPI Init(LPVOID bDelay)
     pattern = hook::pattern("8A 0D ? ? ? ? 53 02 C8 33 DB 32 D2 80 F9 02"); //4A2965
     tickParity = *pattern.get_first<const uint8_t*>(2);
 
+    pattern = hook::pattern("FF 15 ? ? ? ? 2B 05 ? ? ? ? 50 E8 ? ? ? ? 83 C4 04"); //47F00E
+    Slide::startTime = *pattern.get_first<const uint32_t*>(8);
+    pattern = hook::pattern("D1 F8 50 6A 10 56 6A 1A E8"); //4A0758
+    Slide::leftSlideOperand = pattern.get_first<int8_t>(7);
+    // Run's pause check ends immediately before the call to MainLoop.
+    auto pauseCheck = hook::pattern("66 39 ? ? ? ? ? 75 07"); //49DC6B
+    // MainLoop loads DX and compares the demo mode in ESI with 2. The saved registers vary by release.
+    auto mainLoop = hook::pattern("66 8B 15 ? ? ? ? 5? ? ? ? ? ? ? ? 83 FE 02"); //49DFE0
+    if (pauseCheck.size() == 1 && mainLoop.size() == 1) {
+        auto call = pauseCheck.get_first<uint8_t>(9);
+        Slide::mainLoopOffset = injector::GetRelativeOffset(mainLoop.get_first(), call + 5);
+        Slide::mainLoopCall = call;
+    }
+    // EnterLevel starts with visibility already set. Re-arm at its loading screen's no-op call.
+    pattern = hook::pattern("E8 ? ? ? ? E8 ? ? ? ? 3B F3 75 A9 8B 74 24 14 56 E8 ? ? ? ? A1 ? ? ? ? 8B 0D"); //4147D3
+    demoMode = *pattern.get_first<const int32_t*>(25);
+    injector::MakeCALL(pattern.get_first(0), +[] { Slide::leftSlideVisible = Slide::rightSlideVisible = false; });
+    pattern = hook::pattern("6A 02 E8 ? ? ? ? 83 C4 04 85 C0 0F 8F E7 00 00 00"); //4A06FE
+    auto tickSlideCall = pattern.get_first(2);
+    Slide::tickSlide = injector::GetBranchDestination(tickSlideCall, false).get();
+    injector::MakeCALL(tickSlideCall, Slide::TickLeftSlide);
+    pattern = hook::pattern("05 E0 00 00 00 2B CE 6A 0F 50 51"); //4A0942
+    Slide::rightSlideOperand = pattern.get_first<int32_t>(1);
+    pattern = hook::pattern("6A 04 8B F5 E8 ? ? ? ? 83 C4 04 89 44 24 18 85 C0 0F 8F"); //4A08E7
+    injector::MakeCALL(pattern.get_first(4), Slide::TickRightSlide);
+
+    // EnterLevel passes Buzz to its initializer and clears the transition, timer and pause words.
+    pattern = hook::pattern("56 68 ? ? ? ? 66 89 1D ? ? ? ? 66 89 1D ? ? ? ? 66 89 1D"); //41484B
+    BuzzActor::actor = *pattern.get_first<const uint8_t*>(2);
+    BuzzActor::transition = *pattern.get_first<const int16_t*>(9);
+    BuzzActor::transitionTimer = *pattern.get_first<const int16_t*>(16);
+    BuzzActor::paused = *pattern.get_first<const int16_t*>(23);
+    // Demo playback writes recorded input and skips the native input call.
+    pattern = hook::pattern("75 09 66 89 15 ? ? ? ? EB 05 E8"); //49E0F8
+    auto updateGameInputCall = pattern.get_first(11);
+    Controller::updateGameInput = injector::GetBranchDestination(updateGameInputCall, false).get();
+    injector::MakeCALL(updateGameInputCall, BuzzActor::UpdateGameInput);
+    pattern = hook::pattern("03 D0 52 E8 ? ? ? ? 83 C4 0C 5F 5E 5D 5B 81 C4 88 00 00 00 C3"); //441931
+    auto setSkewPhaseCall = pattern.get_first(3);
+    BuzzActor::setSkewPhase = injector::GetBranchDestination(setSkewPhaseCall, false).get();
+    injector::MakeCALL(setSkewPhaseCall, BuzzActor::SetSkewPhase);
+
     if (iniReader.ReadBoolean(INI_KEY, "FixFramerate", true)) {
         timeGetDevCaps(&tc, sizeof(tc));
         QueryPerformanceFrequency(&Frequency);
-
-        pattern = hook::pattern("39 3D ? ? ? ? 75 27"); //403C3A
-        isDemoMode = *pattern.get_first<bool*>(2);
 
         pattern = hook::pattern("C7 05 ? ? ? ? 00 00 00 00 E8 ? ? ? ? E8 ? ? ? ? 33"); //49BBD8
         injector::MakeCALL(pattern.get_first(10), DoFrameDelay);
@@ -393,6 +538,15 @@ DWORD WINAPI Init(LPVOID bDelay)
         injector::WriteMemory(pattern.get_first(2), &pushStrengthStep, true);
     }
 
+    /* Fix coins dropped by enemies bouncing low and disappearing early at 60 FPS */
+    if (iniReader.ReadBoolean(INI_KEY, "EnemyCoinFix", true)) {
+        pattern = hook::pattern("C1 E0 05 03 C2 3B C1 0F 8E A1 0C 00 00"); //4119EF
+        coinFloorTest = pattern.get_first(5);
+        injector::MakeJMP(pattern.get_first(0), CoinFloorTest); // replaces shl eax, 5; add eax, edx
+        pattern = hook::pattern("3D 00 01 00 00 7D 06 66 C7 46 24 00 00"); //411A35
+        injector::WriteMemory<uint8_t>(pattern.get_first(5), 0xEB, true); // jge -> jmp: a slow rebound does not end the coin (updates of changing length can cause one)
+    }
+
     if (iniReader.ReadBoolean(INI_KEY, "GhostTokenFix", true)) {
         pattern = hook::pattern("68 B4 00 00 00 50 C7 86 ? ? ? ? 84 00 00 00 E8"); //4A0E06
         static auto spawnTimers = *pattern.get_first<int32_t*>(8);
@@ -477,10 +631,6 @@ DWORD WINAPI Init(LPVOID bDelay)
     }
 
     bool specialPauseMenu = iniReader.ReadBoolean(INI_KEY, "CancelOpensSpecialPauseMenu", false);
-    if (specialPauseMenu || enhancedController) {
-        pattern = hook::pattern("E8 ? ? ? ? F6 05 ? ? ? ? 04 75 13"); //49E103
-        Controller::updateGameInput = injector::GetBranchDestination(pattern.get_first(0)).get();
-    }
     if (specialPauseMenu) {
         pattern = hook::pattern("83 C4 08 E8 ? ? ? ? 5F 5E 5D 5B 83 C4 20 C3"); //49E5FC
         auto menu = injector::MakeCALL(pattern.get_first(3), Controller::SpecialPauseMenu); //49F4B0
