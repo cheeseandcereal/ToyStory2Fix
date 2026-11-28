@@ -342,6 +342,24 @@ DWORD WINAPI Init(LPVOID bDelay)
             pushBuzz = injector::MakeCALL(pattern.get_first(call), PushBuzz).get();
     }
 
+    /* Fix strong fan pushes at 60 FPS */
+    if (iniReader.ReadBoolean(INI_KEY, "FanFix", true)) {
+        pattern = hook::pattern("99 F7 F9 C1 E6 05 2B C6 50 6A 00 E8"); //42CCE4
+        pushBuzz = injector::MakeCALL(pattern.get_first(11), PushBuzz).get(); // Airport Infiltration
+        pattern = hook::pattern("99 F7 FF C1 E1 05 2B C8 51 6A 00 E8"); //426F1A
+        pushBuzz = injector::MakeCALL(pattern.get_first(11), PushBuzz).get(); // Elevator Hop
+
+        // The game steps the fan strength by 2 per update between 0 and 128. Step it by the update's ticks, within the same limits.
+        pattern = hook::pattern("3B CB 7E 16 83 E9 02 EB 0B 81 F9 80 00 00 00 7D 09 83 C1 02 89 0D"); //42CB16
+        char airportStep[] = {0x2B, 0xCA, 0x79, 0x10, 0x33, 0xC9, 0xEB, 0x0C, 0x90, // falling: sub ecx, edx (ticks); jns store; xor ecx, ecx; jmp store; nop
+                              0x03, 0xCA, 0x83, 0xF9, 0x7F, 0x7E, 0x04, 0xB1, 0x80, 0x90, 0x90}; // rising: add ecx, edx; cmp ecx, 127; jle store; mov cl, 128; nop; nop
+        injector::WriteMemoryRaw(pattern.get_first(0), airportStep, sizeof(airportStep), true);
+        pattern = hook::pattern("85 C0 7E 14 83 E8 02 EB 0A 3D 80 00 00 00 7D 08 83 C0 02 A3"); //426583
+        char elevatorHopStep[] = {0x2B, 0xC1, 0x79, 0x0F, 0x33, 0xC0, 0xEB, 0x0B, 0x90, // falling: sub eax, ecx (ticks); jns store; xor eax, eax; jmp store; nop
+                                  0x03, 0xC1, 0x83, 0xF8, 0x7F, 0x7E, 0x03, 0xB0, 0x80, 0x90}; // rising: add eax, ecx; cmp eax, 127; jle store; mov al, 128; nop
+        injector::WriteMemoryRaw(pattern.get_first(0), elevatorHopStep, sizeof(elevatorHopStep), true);
+    }
+
     if (pushBuzz) { // a push goes through PushBuzz
         // Buzz's collision step halves the pending push when it splits an update into two passes (his own movement above 2048 units) and drops it when its search,
         // which widens with that movement, finds no geometry. Scale the recorded push by the update's ticks over two, halved as in a two-tick update, and search at least as far.
