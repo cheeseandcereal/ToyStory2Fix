@@ -7,6 +7,7 @@ Toy Story 2 Fix is a program that fixes and enhances Toy Story 2 for the PC. Fea
 * Allows the game to be played in widescreen with no 3D stretching.
 * Increases the render distance of levels.
 * Works on every regional release of the game.
+* Runs without the game's registry entries: the data and CD files are loaded from the folder of `toy2.exe`.
 * Skips the graphics picker and starts in borderless fullscreen or a resizable window at a chosen resolution.
 * Makes first-person Up look up and Down look down.
 * Better controller support: right stick camera, bindable D-pad and triggers, controller use in the controls menu and shared bindings.

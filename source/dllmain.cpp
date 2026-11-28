@@ -627,6 +627,27 @@ DWORD WINAPI Init(LPVOID bDelay)
         injector::WriteMemory<uint8_t>(pattern.get_first(0), '\xEB', true);
     }
 
+    /* Use the folder of toy2.exe instead of the install paths in the registry */
+    if (iniReader.ReadBoolean(INI_KEY, "BypassRegistry", true)) {
+        pattern = hook::pattern("A0 ? ? ? ? C7 05 ? ? ? ? 01 00 00 00 3A C3 74 08 38 1D"); //4A64B8
+        static auto path = *pattern.get_first<char*>(1);
+        static auto cdPath = *pattern.get_first<char*>(21);
+        injector::MakeCALL(pattern.get_first(0), +[] {
+            // The game has read path and cdpath from the registry, or left them empty
+            char exe[MAX_PATH];
+            std::string folder(exe, GetModuleFileNameA(NULL, exe, MAX_PATH));
+            folder.erase(folder.rfind('\\') + 1);
+            strcpy(path, (folder + "data\\").c_str());
+            for (auto cd : {"CD\\", "data\\CD\\", "", "data\\"}) { // first folder with validate.tta, else the registry's cdpath stays
+                if (!(GetFileAttributesA((folder + cd + "validate.tta").c_str()) & FILE_ATTRIBUTE_DIRECTORY)) { // a file: the failure value has every bit set
+                    strcpy(cdPath, (folder + cd).c_str());
+                    break;
+                }
+            }
+            return *path; // replaced instruction: mov al, [path]
+        });
+    }
+
     /* Allow copyright/ESRB screen to be skipped immediately */
     if (iniReader.ReadBoolean(INI_KEY, "SkipSplash", true)) {
         pattern = hook::pattern("66 8B 3D ? ? ? ? 83 C4 1C"); //438586
