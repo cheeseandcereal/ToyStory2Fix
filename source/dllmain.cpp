@@ -4,6 +4,7 @@
 #include <mmsystem.h>
 #include <shellapi.h>
 #include <cfloat>
+#include <cstdio>
 #include <cstring>
 
 TIMECAPS tc;
@@ -674,34 +675,26 @@ DWORD WINAPI Init(LPVOID bDelay)
     }
 
     /* Fix texture-mapping bugs */
-    // The texture and Zurg routines run from the ASI's own memory: the game's .text padding is not free in every release (the Polish one keeps translation code there)
     if (iniReader.ReadBoolean(INI_KEY, "TextureFix", true)) {
-        static char textureFix[] = {0x8B, 0xD1,
-                             0xC1, 0xE9, 0x02,
-                             0x56,
-                             0x51,
-                             0xD9, 0x46, 0x14,
-                             0xC7, 0x46, 0x14, 0x00, 0x00, 0x80, 0xB7,
-                             0xD8, 0x46, 0x14,
-                             0xD9, 0x5E, 0x14,
-                             0xD9, 0x46, 0x1C,
-                             0xC7, 0x46, 0x1C, 0x00, 0x00, 0x80, 0x37,
-                             0xD8, 0x46, 0x1C,
-                             0xD9, 0x5E, 0x1C,
-                             0xD9, 0x46, 0x20,
-                             0xC7, 0x46, 0x20, 0x00, 0x00, 0x80, 0x37,
-                             0xD8, 0x46, 0x20,
-                             0xD9, 0x5E, 0x20,
-                             0x83, 0xC6, 0x24,
-                             0x83, 0xE9, 0x09,
-                             0x75, 0xC8,
-                             0x59,
-                             0x5E,
-                             0xC3};
-        injector::ProtectMemory(textureFix, sizeof(textureFix), PAGE_EXECUTE_READWRITE);
+        static constexpr float bias = 1.0f / 65536.0f;
+        // Move authored UVs off texel boundaries once, before texture animation or repeated uploads.
+        pattern = hook::pattern("F6 C3 F0 74 17 57 6A 02 8D 4E 1C 6A 04 51 E8"); //4CBBD6
+        auto readUVCall = pattern.get_first(14);
+        static decltype(std::fread)* gameFread = injector::GetBranchDestination(readUVCall, false).get();
+        injector::MakeCALL(readUVCall, +[](float* uv, size_t size, size_t count, std::FILE* stream) {
+            const size_t read = gameFread(uv, size, count, stream);
+            for (size_t i = 0; i < read; ++i)
+                uv[i] += bias;
+            return read;
+        });
 
-        auto textureJump = hook::pattern("8B D1 C1 E9 02 F3 A5 8B CA EB AB"); //4B300E
-        injector::MakeCALL(textureJump.get_first(0), textureFix);
+        // Rigid meshes and joints generate reflection U and V as (1 +/- dot(normal, axis)) * 0.5.
+        static constexpr float reflectionOffset = 1.0f + 2.0f * bias;
+        pattern = hook::pattern("D8 4C 24 ? DE C1 D8 ? ? ? ? ? D8 0D ? ? ? ? D9"); //4B7047, 4B706F, 4B77B9, 4B77E0
+        if (pattern.size() == 4) {
+            for (size_t i = 0; i < 4; ++i)
+                injector::WriteMemory(pattern.get(i).get<void>(8), &reflectionOffset, true); // fadd or fsubr [1]
+        }
     }
 
     /* Fix broken disk launcher at 60 FPS */
@@ -721,6 +714,7 @@ DWORD WINAPI Init(LPVOID bDelay)
     }
 
     /* Fix fast Zurg and other flying enemies at 60 FPS */
+    // The routines live in the ASI because the Polish executable uses its .text padding for translation code.
     if (iniReader.ReadBoolean(INI_KEY, "ZurgFix", true)) {
         auto zurgXJump = hook::pattern("C1 FB 04 2B CB 8B 5C 24 24 89 0E"); //407F8E
         static char zurgXFix[] = {0x0F, 0xAF, 0x1D, *zurgXJump.get_first<char>(0x88), *zurgXJump.get_first<char>(0x89), *zurgXJump.get_first<char>(0x8A), *zurgXJump.get_first<char>(0x8B),
