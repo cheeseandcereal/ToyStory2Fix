@@ -1,6 +1,6 @@
 #pragma once
 #include <algorithm>
-#include <ddraw.h>
+#include <d3d.h>
 #include <shobjidl.h>
 
 namespace Display
@@ -8,9 +8,8 @@ namespace Display
     // Enumeration records built by the game, as consumed by its graphics picker
     struct Device
     {
-        uint8_t reserved[0xD8];
-        uint32_t renderBitDepths; // DDBD_*
-        uint8_t reserved2[0x5C];
+        uint8_t reserved[0x3C];
+        D3DDEVICEDESC caps;
         int32_t hardware;
         int32_t supportsCurrentMode;
         int32_t windowed;
@@ -18,6 +17,7 @@ namespace Display
         void* modes;
         Device* next;
     };
+    static_assert(offsetof(Device, hardware) == 0x138);
 
     struct Driver
     {
@@ -33,10 +33,10 @@ namespace Display
 
     Driver** drivers;
     Driver** selectedDriver;
-    bool widescreen, originalActivationRange;
+    bool widescreen, originalActivationRange, uncapTextureSize;
     bool fullscreen = true;
     int width, height; // 0 = use the monitor's size
-    int (__cdecl* initDisplay)(HWND, void*, void*, void*, uint32_t);
+    int (__cdecl* initDisplay)(HWND, void*, Device*, void*, uint32_t);
     uint8_t** context; // the game's display context
     WNDPROC wndProc;
 
@@ -49,7 +49,7 @@ namespace Display
             if (driver->guidPointer || !(driver->caps2 & DDCAPS2_CANRENDERWINDOWED))
                 continue;
             for (Device* device = driver->devices; device; device = device->next) {
-                if (device->hardware && device->supportsCurrentMode && (device->renderBitDepths & DDBD_32)) {
+                if (device->hardware && device->supportsCurrentMode && (device->caps.dwDeviceRenderBitDepth & DDBD_32)) {
                     device->windowed = 1;
                     driver->selectedDevice = device;
                     *selectedDriver = driver;
@@ -116,7 +116,7 @@ namespace Display
     }
 
     // Replaces the display constructor call: place the window on its monitor, then build the game's windowed DirectDraw chain
-    int __cdecl InitDisplay(HWND hwnd, void* driver, void* device, void* mode, uint32_t flags)
+    int __cdecl InitDisplay(HWND hwnd, void* driver, Device* device, void* mode, uint32_t flags)
     {
         MONITORINFO monitor = { sizeof(monitor) };
         GetMonitorInfo(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &monitor);
@@ -141,7 +141,17 @@ namespace Display
             }
         }
         int result = initDisplay(hwnd, driver, device, mode, flags);
-        if (result >= 0 && widescreen) {
+        if (result < 0) return result;
+        if (uncapTextureSize && device->hardware) { // the software rasterizer requires 256-pixel rows
+            const DWORD hardwareLimit = std::min<DWORD>(device->caps.dwMaxTextureWidth, device->caps.dwMaxTextureHeight);
+            auto pattern = hook::pattern("8B 0D ? ? ? ? 3B C1 7C 02 8B C1 8B 74 24 24 33 D2"); //4B0714
+            if (hardwareLimit && pattern.size() == 1) {
+                uint32_t side = 16384; // 32768 * 32768 * 4 would wrap the game's 32-bit RGBA buffer size.
+                while (side > hardwareLimit) side /= 2;
+                **pattern.get_first<uint32_t*>(2) = side;
+            }
+        }
+        if (widescreen) {
             const auto* renderSize = (const uint32_t*)(*context + 0x08); // backbuffer width and height
             ApplyWidescreen(renderSize[0], renderSize[1]);
         }

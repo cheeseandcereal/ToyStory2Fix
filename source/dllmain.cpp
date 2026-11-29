@@ -587,6 +587,7 @@ DWORD WINAPI Init(LPVOID bDelay)
     /* Render at a fixed size into a borderless fullscreen or resizable window */
     Display::widescreen = iniReader.ReadBoolean(INI_KEY, "Widescreen", true);
     Display::originalActivationRange = iniReader.ReadBoolean(INI_KEY, "OriginalActivationRange", true);
+    Display::uncapTextureSize = iniReader.ReadBoolean(INI_KEY, "UncapTextureSize", false);
     Display::fullscreen = iniReader.ReadBoolean(INI_KEY, "Fullscreen", true);
     Display::width = iniReader.ReadInteger(INI_KEY, "ResolutionWidth", 0); // "auto" reads as 0
     Display::height = iniReader.ReadInteger(INI_KEY, "ResolutionHeight", 0);
