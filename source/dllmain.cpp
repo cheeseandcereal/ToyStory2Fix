@@ -713,27 +713,22 @@ DWORD WINAPI Init(LPVOID bDelay)
         injector::MakeInline<DiskYawDivisor>(pattern.get_first(0), pattern.get_first(12));
     }
 
-    /* Fix fast Zurg and other flying enemies at 60 FPS */
-    // The routines live in the ASI because the Polish executable uses its .text padding for translation code.
+    /* Scale the close-range retreat of Zurg and other flying enemies by the elapsed ticks */
     if (iniReader.ReadBoolean(INI_KEY, "ZurgFix", true)) {
-        auto zurgXJump = hook::pattern("C1 FB 04 2B CB 8B 5C 24 24 89 0E"); //407F8E
-        static char zurgXFix[] = {0x0F, 0xAF, 0x1D, *zurgXJump.get_first<char>(0x88), *zurgXJump.get_first<char>(0x89), *zurgXJump.get_first<char>(0x8A), *zurgXJump.get_first<char>(0x8B),
-                           0xC1, 0xFB, 0x05,
-                           0x29, 0xD9,
-                           0xC3,
-                           0x90};
-
-        auto zurgZJump = hook::pattern("C1 FA 04 2B CA 89 4E 08 0F BF 46 0E"); //407FB0
-        static char zurgZFix[] = {0x0F, 0xAF, 0x15, *zurgXJump.get_first<char>(0x88), *zurgXJump.get_first<char>(0x89), *zurgXJump.get_first<char>(0x8A), *zurgXJump.get_first<char>(0x8B),
-                           0xC1, 0xFA, 0x05,
-                           0x29, 0xD1,
-                           0xC3,
-                           0x90};
-
-        injector::ProtectMemory(zurgXFix, sizeof(zurgXFix), PAGE_EXECUTE_READWRITE);
-        injector::ProtectMemory(zurgZFix, sizeof(zurgZFix), PAGE_EXECUTE_READWRITE);
-        injector::MakeCALL(zurgXJump.get_first(0), zurgXFix);
-        injector::MakeCALL(zurgZJump.get_first(0), zurgZFix);
+        auto retreatX = hook::pattern("C1 FB 04 2B CB 8B 5C 24 24 89 0E"); //407F8E
+        auto retreatZ = hook::pattern("C1 FA 04 2B CA 89 4E 08 0F BF 46 0E"); //407FB0
+        if (retreatX.size() == 1 && retreatZ.size() == 1) {
+            // A two-tick update closes 1/16 of the gap to the retreat radius.
+            static const auto step = [](uint32_t error) { return static_cast<int32_t>(error * *speedMultiplier) >> 5; };
+            struct RetreatX {
+                void operator()(injector::reg_pack& regs) { regs.ecx -= step(regs.ebx); }
+            };
+            struct RetreatZ {
+                void operator()(injector::reg_pack& regs) { regs.ecx -= step(regs.edx); }
+            };
+            injector::MakeInline<RetreatX>(retreatX.get_first());
+            injector::MakeInline<RetreatZ>(retreatZ.get_first());
+        }
     }
 
     /* Fix fast conveyor belts at 60 FPS */
