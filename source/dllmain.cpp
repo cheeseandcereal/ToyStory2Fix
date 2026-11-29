@@ -95,7 +95,7 @@ void* coinFloorTest; // the game's floor test for an enemy's coin, from cmp eax,
 
 // The coin's bounce fits updates of two ticks: it rebounds from its floor with a speed that includes the gravity of both.
 // In updates of one tick, the first tick of each pair of the coin's life moves it one tick of gravity less and has no floor contact, so the second ends as an update of two ticks does.
-__declspec(naked) void CoinFloorTest() // no stack use: later in the frame the renderer reads the bytes below this stack pointer without writing them first
+__declspec(naked) void CoinFloorTest()
 {
     __asm {
         shl eax, 5                      // replaced instructions: eax = Y of the coin's lower edge (down is positive). ecx: Y of its floor, esi: the coin
@@ -117,6 +117,36 @@ __declspec(naked) void CoinFloorTest() // no stack use: later in the frame the r
         mov eax, ecx                    // lower edge = floor: no contact
     done:
         jmp dword ptr [coinFloorTest]
+    }
+}
+
+void* spriteSheetTest;
+
+__declspec(naked) void InitSpriteLocals()
+{
+    __asm {
+        mov ax, [esp + 0Ch]             // sheet index
+        push 0                          // four UV coordinates for a sprite without a texture handle
+        push 0
+        push 0
+        push 0
+        push 1                          // height and width divisors when the texture descriptor is missing
+        push 1
+        jmp dword ptr [spriteSheetTest]
+    }
+}
+
+void* diskAngleSetup;
+
+__declspec(naked) void StoreDiskYawDivisor()
+{
+    __asm {
+        mov ecx, speedMultiplier        // the angle calculation discards ECX
+        mov ecx, [ecx]
+        lea ecx, [eax + ecx - 2]        // replace the two ticks in the game's divisor with this update's ticks
+        mov [esp + 18h], ecx            // yaw divisor
+        mov dword ptr [esp + 14h], 6    // movement scale
+        jmp dword ptr [diskAngleSetup]
     }
 }
 
@@ -521,6 +551,9 @@ DWORD WINAPI Init(LPVOID bDelay)
     Slide::startTime = *pattern.get_first<const uint32_t*>(8);
     pattern = hook::pattern("D1 F8 50 6A 10 56 6A 1A E8"); //4A0758
     Slide::leftSlideOperand = pattern.get_first<int8_t>(7);
+    auto drawSprite = injector::GetBranchDestination(pattern.get_first(8), false);
+    spriteSheetTest = (drawSprite + 8).get(); // test ax, ax
+    injector::MakeJMP(drawSprite, InitSpriteLocals);
     // Run's pause check ends immediately before the call to MainLoop.
     auto pauseCheck = hook::pattern("66 39 ? ? ? ? ? 75 07"); //49DC6B
     // MainLoop loads DX and compares the demo mode in ESI with 2. The saved registers vary by release.
@@ -699,18 +732,9 @@ DWORD WINAPI Init(LPVOID bDelay)
 
     /* Fix broken disk launcher at 60 FPS */
     if (iniReader.ReadBoolean(INI_KEY, "DiskFix", true)) {
-        pattern = hook::pattern("A1 ?? ?? ?? ?? 0F AF C1 99 F7 7C 24 18"); //411099
-        static auto frameDelta = *pattern.get_first<const uint32_t*>(1);
         pattern = hook::pattern("89 44 24 18 C7 44 24 14 06 00 00 00"); //411068
-        struct DiskYawDivisor
-        {
-            void operator()(injector::reg_pack& regs)
-            {
-                *reinterpret_cast<uint32_t*>(regs.esp + 0x18) = regs.eax - 2 + *frameDelta;
-                *reinterpret_cast<uint32_t*>(regs.esp + 0x14) = 6; // disk movement scale
-            }
-        };
-        injector::MakeInline<DiskYawDivisor>(pattern.get_first(0), pattern.get_first(12));
+        diskAngleSetup = pattern.get_first(12);
+        injector::MakeJMP(pattern.get_first(0), StoreDiskYawDivisor);
     }
 
     /* Scale the close-range retreat of Zurg and other flying enemies by the elapsed ticks */
@@ -790,7 +814,8 @@ DWORD WINAPI Init(LPVOID bDelay)
     }
 
     /* Fix coins dropped by enemies bouncing low and disappearing early at 60 FPS */
-    if (iniReader.ReadBoolean(INI_KEY, "EnemyCoinFix", true)) {
+    const bool enemyCoinFix = iniReader.ReadBoolean(INI_KEY, "EnemyCoinFix", true);
+    if (enemyCoinFix) {
         pattern = hook::pattern("C1 E0 05 03 C2 3B C1 0F 8E A1 0C 00 00"); //4119EF
         coinFloorTest = pattern.get_first(5);
         injector::MakeJMP(pattern.get_first(0), CoinFloorTest); // replaces shl eax, 5; add eax, edx
@@ -940,6 +965,11 @@ DWORD WINAPI Init(LPVOID bDelay)
     }
 
     bool specialPauseMenu = iniReader.ReadBoolean(INI_KEY, "CancelOpensSpecialPauseMenu", false);
+    if (enemyCoinFix || specialPauseMenu) {
+        // RenderGame passes nine unwritten words to this setter. The portal flood reads only the matrix set from the camera.
+        pattern = hook::pattern("8D 94 24 8C 00 00 00 52 E8 ? ? ? ? 57 56 E8"); //44126C
+        injector::MakeNOP(pattern.get_first(8), 5); // keep the argument push for the caller's shared cleanup
+    }
     if (specialPauseMenu) {
         pattern = hook::pattern("83 C4 08 E8 ? ? ? ? 5F 5E 5D 5B 83 C4 20 C3"); //49E5FC
         auto menu = injector::MakeCALL(pattern.get_first(3), Controller::SpecialPauseMenu); //49F4B0
