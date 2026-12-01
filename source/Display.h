@@ -1,6 +1,7 @@
 #pragma once
 #include <algorithm>
 #include <d3d.h>
+#include <initializer_list>
 #include <shobjidl.h>
 
 namespace Display
@@ -35,7 +36,7 @@ namespace Display
     Driver** selectedDriver;
     bool widescreen, originalActivationRange, uncapTextureSize;
     bool fullscreen = true;
-    int width, height; // 0 = use the monitor's size
+    int width, height; // nonpositive dimensions are automatic
     int (__cdecl* initDisplay)(HWND, void*, Device*, void*, uint32_t);
     uint8_t** context; // the game's display context
     WNDPROC wndProc;
@@ -115,14 +116,40 @@ namespace Display
         return CallWindowProc(wndProc, hwnd, message, wParam, lParam);
     }
 
+    void SetAutoResolution(const RECT& monitor)
+    {
+        const int monitorWidth = monitor.right - monitor.left;
+        const int monitorHeight = monitor.bottom - monitor.top;
+        if (width > 0 || height > 0) {
+            if (width <= 0) width = monitorWidth;
+            if (height <= 0) height = monitorHeight;
+            return;
+        }
+
+        const std::initializer_list<SIZE> modes4x3 = {
+            {800, 600}, {1024, 768}, {1152, 864}, {1280, 960}, {1440, 1080}, {1600, 1200}, {2048, 1536}
+        };
+        const std::initializer_list<SIZE> modes16x9 = {
+            {1024, 576}, {1280, 720}, {1366, 768}, {1600, 900}, {1920, 1080}
+        };
+        const auto& modes = fullscreen && widescreen ? modes16x9 : modes4x3;
+        const int margin = fullscreen ? 0 : 1; // windowed selects strictly smaller, fullscreen is equal or smaller
+        SIZE selected = *modes.begin();
+        for (SIZE mode : modes) {
+            if (mode.cx + margin > monitorWidth || mode.cy + margin > monitorHeight) break;
+            selected = mode;
+        }
+        width = selected.cx;
+        height = selected.cy;
+    }
+
     // Replaces the display constructor call: place the window on its monitor, then build the game's windowed DirectDraw chain
     int __cdecl InitDisplay(HWND hwnd, void* driver, Device* device, void* mode, uint32_t flags)
     {
         MONITORINFO monitor = { sizeof(monitor) };
         GetMonitorInfo(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &monitor);
         RECT bounds = monitor.rcMonitor;
-        if (width <= 0) width = bounds.right - bounds.left;
-        if (height <= 0) height = bounds.bottom - bounds.top;
+        SetAutoResolution(bounds);
         wndProc = (WNDPROC)SetWindowLongPtr(hwnd, GWLP_WNDPROC, (LONG_PTR)WndProc);
         if (!fullscreen) {
             SetClassLongPtr(hwnd, GCLP_HCURSOR, (LONG_PTR)LoadCursor(NULL, IDC_ARROW));

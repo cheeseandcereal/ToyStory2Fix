@@ -27,10 +27,11 @@ ResolutionWidth = auto
 ResolutionHeight = auto
 ```
 
-`auto` uses the resolution of the monitor the game starts on.
-It's recommended to set a value (such as 1600 width, 900 height) for the resolution options to increase performance (particularly with high resolution monitors), or when running in windowed mode.
-Fullscreen is "borderless", and preserves the aspect ratio of the selected resolution.
-In windowed mode, the image stretches to fills the window, but resizing the window manually maintains the aspect ratio of the selected resolution.
+`auto` uses the resolution of the monitor the game starts on (up to a maximum of 1920x1080 in widescreen or 2048x1536 in 4:3).
+You can override this, supplying a number value for both resolutions in any resolution you would like to override.
+
+Fullscreen is non-exclusive "borderless", and preserves the aspect ratio of the selected resolution with black bars if necessary.
+In windowed mode (`Fullscreen = false`), the image stretches to fills the window, but resizing the window manually maintains the aspect ratio of the selected resolution. "auto" always selects 4:3 aspect ratios in windowed mode unless ResolutionWidth/ResolutionHeight are overridden.
 
 Command-line options are supported and override the ini i.e.:
 
