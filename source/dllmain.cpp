@@ -538,6 +538,16 @@ DWORD WINAPI Init(LPVOID bDelay)
     if (bDelay)
         while (pattern.clear().count_hint(1).empty()) { Sleep(0); };
 
+    // The startup CPU benchmark divides can divide by zero on modern fast CPUs, so we patch it to avoid that.
+    pattern = hook::pattern("B9 0A 00 00 00 F7 F9 A3 ? ? ? ? B8 C0 DA 00 00 99 F7 3D"); //47F053
+    if (pattern.size() == 1) {
+        static auto averageTime = *pattern.get_first<uint32_t*>(8);
+        struct StoreBenchmarkAverage {
+            void operator()(injector::reg_pack& regs) { *averageTime = regs.eax ? regs.eax : 1; }
+        };
+        injector::MakeInline<StoreBenchmarkAverage>(pattern.get_first(7));
+    }
+
     CIniReader iniReader("ToyStory2Fix.ini");
     constexpr char* INI_KEY = "ToyStory2Fix";
 
