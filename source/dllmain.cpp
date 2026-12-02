@@ -653,6 +653,13 @@ DWORD WINAPI Init(LPVOID bDelay)
     char sourceRect[] = {0x56, 0xE8, 0, 0, 0, 0, 0x83, 0xC4, 0x04}; // push esi (context); call SetSourceRect; add esp, 4
     injector::WriteMemoryRaw(pattern.get_first(0), sourceRect, sizeof(sourceRect), true);
     injector::MakeCALL(pattern.get_first(1), Display::SetSourceRect);
+    // The native fatal handler writes toy2.err, shows a dialog unless suppressed, and exits.
+    pattern = hook::pattern("68 ? ? ? ? 6A 67 68 ? ? ? ? E8 ? ? ? ? 83 C4 08 FF D0 83 C4 04"); //412B82
+    if (pattern.size() == 1)
+        Display::getErrorHandler = injector::GetBranchDestination(pattern.get_first(12), false).get();
+    pattern = hook::pattern("85 C0 75 0A C7 05 ? ? ? ? 01 00 00 00 8B 81 38 01 00 00"); //412BFF
+    if (pattern.size() == 1)
+        Display::suppressErrorDialog = *pattern.get_first<DWORD*>(6);
     pattern = hook::pattern("8B 44 24 14 50 51 E8 ? ? ? ? 83 C4 14 85 C0"); //412CC6
     Display::initDisplay = injector::MakeCALL(pattern.get_first(6), Display::InitDisplay).get();
     pattern = hook::pattern("8B 0D ? ? ? ? E9 ? ? ? ? 90 90 90 90 90 8B 0D ? ? ? ? E9"); //4ABD30

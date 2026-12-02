@@ -38,6 +38,9 @@ namespace Display
     bool fullscreen = true;
     int width, height; // nonpositive dimensions are automatic
     int (__cdecl* initDisplay)(HWND, void*, Device*, void*, uint32_t);
+    using ErrorHandler = void (__cdecl*)(const char* format, ...);
+    ErrorHandler (__cdecl* getErrorHandler)(const char* file, int line);
+    DWORD* suppressErrorDialog;
     uint8_t** context; // the game's display context
     WNDPROC wndProc;
 
@@ -168,7 +171,29 @@ namespace Display
             }
         }
         int result = initDisplay(hwnd, driver, device, mode, flags);
-        if (result < 0) return result;
+        if (result < 0) {
+            if (!getErrorHandler) return result;
+            ShowWindow(hwnd, SW_HIDE); // The game window can cover the ownerless error dialog.
+            if (suppressErrorDialog) *suppressErrorDialog = 0;
+            auto throwError = getErrorHandler("ToyStory2Fix/source/Display.h", __LINE__);
+            const auto code = static_cast<unsigned int>(result);
+            DWORD renderWidth = width, renderHeight = height;
+            if (flags & 1) { // native exclusive mode
+                const auto* selectedMode = static_cast<const DDSURFACEDESC2*>(mode);
+                if (!selectedMode) {
+                    throwError("Display initialization failed (0x%08X).", code);
+                    return result;
+                }
+                renderWidth = selectedMode->dwWidth;
+                renderHeight = selectedMode->dwHeight;
+            }
+            const char* message = result == DDERR_OUTOFVIDEOMEMORY
+                ? "DirectDraw ran out of video memory at the requested resolution of %lux%lu (0x%08X).\r\n\r\n"
+                  "If you use dgVoodoo, increase VRAM on the DirectX tab (and apply), then restart the game."
+                : "Display initialization failed at the requested resolution of %lux%lu (0x%08X).";
+            throwError(message, renderWidth, renderHeight, code);
+            return result;
+        }
         if (uncapTextureSize && device->hardware) { // the software rasterizer requires 256-pixel rows
             const DWORD hardwareLimit = std::min<DWORD>(device->caps.dwMaxTextureWidth, device->caps.dwMaxTextureHeight);
             auto pattern = hook::pattern("8B 0D ? ? ? ? 3B C1 7C 02 8B C1 8B 74 24 24 33 D2"); //4B0714
