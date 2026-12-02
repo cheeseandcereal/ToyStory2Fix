@@ -284,6 +284,7 @@ namespace TwoTickStep
     bool launch; // this frame's update is to launch a Jump, which starts a chain
     bool pair; // a pair is under way: the next frame without an update completes it
     bool skipped; // the last frame ran no update
+    bool restored; // this frame began from a restored state: nothing kept from the last frame holds for it
     const uint8_t periods[] = { 2, 3, 4, 5, 6, 7, 8, 16, 32, 64 }; // of the game's tick counts, of which tickParity is the first
     uint8_t clock[sizeof(periods)]; // those counts after this frame
     uint16_t updateInput, frameInput; // the input of the last update, and the game's previous input while an update runs
@@ -360,7 +361,7 @@ namespace TwoTickStep
         const auto buzz = const_cast<uint8_t*>(BuzzActor::actor);
         const auto position = reinterpret_cast<int32_t*>(buzz);
         // A restored state: the game's tick counts are not the ones that the last frame left. What follows then depends on the game's state alone.
-        const bool restored = std::memcmp(tickParity, clock, sizeof(clock)) != 0;
+        restored = std::memcmp(tickParity, clock, sizeof(clock)) != 0;
         // A teleport or a respawn: Buzz is not where the last frame left him. That frame starts no pair.
         const bool moved = !restored && std::memcmp(position, last, sizeof(last)) != 0;
         if (restored || moved)
@@ -828,6 +829,65 @@ DWORD WINAPI Init(LPVOID bDelay)
         pushStrength = *pattern.get_first<const int*>(8);
         injector::WriteMemory<uint16_t>(pattern.get_first(0), 0x3503, true); // add esi, 256 -> add esi, [pushStrengthStep]
         injector::WriteMemory(pattern.get_first(2), &pushStrengthStep, true);
+    }
+
+    /* Fix fast tilting platforms at 60 FPS */
+    if (iniReader.ReadBoolean(INI_KEY, "TiltingPlatformFix", true)) {
+        // The game steps a tilting platform once per update: torques for the update's ticks, then an angle step sized for two ticks.
+        // At one tick per update, step it with two ticks on every second update and queue the angle step in two halves, one per update.
+        pattern = hook::pattern("66 83 3D ? ? ? ? 00 55 8B 6C 24 20 56 57 0F 84"); //49EC18
+        static auto riderFall = *pattern.get_first<int32_t*>(0xD1); // Buzz's downward speed before his collision step, which only his torque reads
+        static int32_t stepTicks, fallBefore; // the ticks that this update steps, that speed in the first update of the two
+        static bool rode[32]; // per platform: the first update of the two found Buzz standing on it
+        static int (__cdecl* getFlags)(int);
+        getFlags = injector::MakeCALL(pattern.get_first(0x16), +[](int platform) {
+            const auto buzz = const_cast<uint8_t*>(BuzzActor::actor);
+            const auto fall = reinterpret_cast<int32_t*>(buzz + 0x6C);
+            const bool jumping = *reinterpret_cast<const int16_t*>(buzz + 0x8C); // his jump state stays set until he stands with Jump up
+            int flags = *reinterpret_cast<const uint16_t*>(buzz + 0x8E) ? getFlags(platform) : 0; // 2: Buzz stands on it, 0x10: it holds him
+            const bool rides = (flags & 3) == 2;
+            const bool lifeStart = *BuzzActor::transition == 0 && *BuzzActor::transitionTimer == 90; // the first update of a level or a life has one tick at every frame rate
+            stepTicks = *speedMultiplier;
+            if (stepTicks == 1 && !lifeStart) {
+                // Step on the updates that end where the updates of a 30 FPS game end after a level entry. The game counts an update's ticks after the level code.
+                stepTicks = *tickParity ? 0 : 2;
+                // On a platform that holds him, Buzz's update adds 32 to his downward movement: 8 per tick of speed in an update of two ticks, 32 in an update of one.
+                if ((flags & 0x10) && !jumping && *fall && !TwoTickStep::pair) { // a landing clears his speed; the update of a SlopeFix pair has two ticks
+                    *fall -= 24;
+                    // With 144 to 179 units of movement his next update can miss the floor without landing him anew, and he sinks into the platform. The 30 FPS cycle lands him with 180: two ticks at a speed of 90.
+                    if (*fall >= 144 && *fall < 180)
+                        *fall = 180;
+                }
+                if (!stepTicks)
+                    fallBefore = *riderFall;
+                else if (rode[platform] && !TwoTickStep::restored) {
+                    if (rides)
+                        *riderFall = fallBefore; // both updates found Buzz standing on it: his torque takes his speed in the first
+                    else if (!jumping)
+                        flags = 2; // only the first did: his torque still counts in this step, unless his jump state is set
+                }
+            }
+            rode[platform] = rides && !stepTicks;
+            return flags;
+        }).get();
+        injector::MakeNOP(pattern.get_first(0xF), 6); // je past the call above when Buzz has no floor contact
+        for (int read : {0xE6, 0x107, 0x128, 0x15C, 0x187}) // the frame delta of Buzz's torque, the platform's own torque and the friction
+            injector::WriteMemory(pattern.get_first(read), &stepTicks, true);
+        struct TiltStep
+        {
+            void operator()(injector::reg_pack& regs)
+            {
+                const int whole = (int)regs.eax / *reinterpret_cast<int*>(regs.esp + 0x44); // the angle moves by angular velocity / divisor per two ticks
+                if (stepTicks) { // the game's step, or in an update of one tick its larger half
+                    regs.eax = stepTicks == *speedMultiplier ? whole : whole - whole / 2;
+                } else {
+                    // On the stop that its angular velocity points away from, the step before took the platform there and the game reversed the velocity: no second half follows.
+                    const bool stopped = (int)regs.ecx == 4 * *reinterpret_cast<int*>(regs.esp + (whole < 0 ? 0x40 : 0x3C)); // ecx: the angle
+                    regs.eax = stopped ? 0 : whole / 2;
+                }
+            }
+        };
+        injector::MakeInline<TiltStep>(pattern.get_first(0x1B6));
     }
 
     /* Fix coins dropped by enemies bouncing low and disappearing early at 60 FPS */
