@@ -285,6 +285,7 @@ namespace TwoTickStep
     bool pair; // a pair is under way: the next frame without an update completes it
     bool skipped; // the last frame ran no update
     bool restored; // this frame began from a restored state: nothing kept from the last frame holds for it
+    uint32_t tilting; // bit n: TiltingPlatformFix ran for platform n in the last frame and, if that frame was the first of a pair, showed it halfway
     const uint8_t periods[] = { 2, 3, 4, 5, 6, 7, 8, 16, 32, 64 }; // of the game's tick counts, of which tickParity is the first
     uint8_t clock[sizeof(periods)]; // those counts after this frame
     uint16_t updateInput, frameInput; // the input of the last update, and the game's previous input while an update runs
@@ -300,14 +301,22 @@ namespace TwoTickStep
     void* stackTop = stack + 4096;
     void* gameStack;
 
+    // A platform whose bit in tilting is set and that does not travel, on a frame whose pair begins on the tick between two steps of TiltingPlatformFix.
+    // Such a pair turns the platform by its queued step with its update, as at 30 FPS, and its frame without an update turns it no further than that.
+    bool CanPairWith(int platform)
+    {
+        return (tilting >> platform & 1) && !(platforms[platform].flags & 0x80) && clock[0] == static_cast<uint8_t>(pair); // such a pair leaves the tick count even, then odd
+    }
+
     // A frame without an update moves the platforms without Buzz's sweep, which pushes and carries him.
-    // It must not follow an update that found a platform under him, nor move a platform within his reach.
+    // It must not follow an update that found a platform under him, nor move one within his reach, unless frames can pair with that platform.
     bool PlatformNear()
     {
-        if (SteepFloor::contact->platform != -1) return true;
+        const int under = SteepFloor::contact->platform;
+        if (under != -1 && !CanPairWith(under)) return true;
         for (int i = 0; i < *reachCount; ++i) {
             const auto& platform = platforms[reach[i]];
-            if ((platform.flags & 0x80) || ((platform.flags & 8) && (platform.turn[0] || platform.turn[1] || platform.turn[2]))) return true;
+            if ((platform.flags & 0x80) || ((platform.flags & 8) && !CanPairWith(reach[i]) && (platform.turn[0] || platform.turn[1] || platform.turn[2]))) return true;
         }
         return false;
     }
@@ -316,12 +325,16 @@ namespace TwoTickStep
     bool UpdateChain(const uint8_t* buzz)
     {
         // A chain ends with any button but Jump and the menu and camera buttons 0x309. Buzz's update does not read those four, which MainLoop leaves in a locked Buzz's input.
-        // The first-person view, ledges, ziplines, poles, swings and gadgets keep the game's own updates. So do a conveyor or fan push, sized for the frame's ticks, and a platform.
+        // The first-person view, ledges, ziplines, poles, swings and gadgets keep the game's own updates. So do a conveyor or fan push, sized for the frame's ticks, and a platform that frames cannot pair with.
         const auto push = SteepFloor::contact->push;
         if ((*input & ~(Controller::Jump | 0x309)) || (*actionState & ~0x10021) || push[0] || push[1] || push[2] || PlatformNear())
             return chain = false;
         const int jump = *reinterpret_cast<const int16_t*>(buzz + 0x8C), grace = *reinterpret_cast<const int16_t*>(buzz + 0x9C);
         if (*reinterpret_cast<const uint16_t*>(buzz + 0x8E) || grace > 0) { // floor contact or support grace
+            // The mesh of the face that he last touched: its type and, 0x20 bytes below, the platform of a platform's mesh
+            const auto mesh = SteepFloor::meshTypes + (SteepFloor::contact->face & 0x7FF) * 0x34;
+            if (*reinterpret_cast<const int16_t*>(mesh) == 8 && CanPairWith(*reinterpret_cast<const int32_t*>(mesh - 0x20)))
+                return chain = true;
             const auto normal = SteepFloor::FloorNormal();
             if (!normal || !((normal[0] >> 9) || (normal[2] >> 9))) // a footing hit moves Buzz by these
                 return chain = false;
@@ -364,6 +377,7 @@ namespace TwoTickStep
         restored = std::memcmp(tickParity, clock, sizeof(clock)) != 0;
         // A teleport or a respawn: Buzz is not where the last frame left him. That frame starts no pair.
         const bool moved = !restored && std::memcmp(position, last, sizeof(last)) != 0;
+        if (restored) tilting = 0;
         if (restored || moved)
             pair = chain = skipped = false;
         uint32_t ticks = frameTicks = *speedMultiplier;
@@ -372,9 +386,16 @@ namespace TwoTickStep
         if (pair) {
             std::memcpy(position, end, sizeof(end));
             if (!PlatformNear()) --ticks; // a platform that started to move after the update: this frame runs one too
+            if (ticks) // the first frame showed these platforms halfway
+                for (int i = 0; i < 32; ++i)
+                    if (tilting >> i & 1) { // this frame's update finds it at its full turn, where the pair's update swept Buzz against it
+                        platforms[i].angle[2] += platforms[i].turn[2];
+                        platforms[i].turn[2] = 0;
+                    }
         }
         std::memcpy(last, position, sizeof(last));
-        pair = ticks && !moved && UpdateChain(buzz) && ticks == 1; // a frame of two or three ticks starts no pair, but it can start a chain
+        pair = ticks && !moved && UpdateChain(buzz) && ticks == 1; // a pair starts only in a frame with one tick remaining; a frame with two or three remaining starts none, but it can start a chain
+        tilting = 0; // until the level code of this frame steps a platform
         if (!ticks) {
             SkipUpdate(position);
             skipped = true;
@@ -834,7 +855,7 @@ DWORD WINAPI Init(LPVOID bDelay)
     /* Fix fast tilting platforms at 60 FPS */
     if (iniReader.ReadBoolean(INI_KEY, "TiltingPlatformFix", true)) {
         // The game steps a tilting platform once per update: torques for the update's ticks, then an angle step sized for two ticks.
-        // At one tick per update, step it with two ticks on every second update and queue the angle step in two halves, one per update.
+        // At one tick per update, step it with two ticks on every second update and, outside a pair of SlopeFix, queue the angle step in two halves, one per update.
         pattern = hook::pattern("66 83 3D ? ? ? ? 00 55 8B 6C 24 20 56 57 0F 84"); //49EC18
         static auto riderFall = *pattern.get_first<int32_t*>(0xD1); // Buzz's downward speed before his collision step, which only his torque reads
         static int32_t stepTicks, fallBefore; // the ticks that this update steps, that speed in the first update of the two
@@ -852,7 +873,7 @@ DWORD WINAPI Init(LPVOID bDelay)
                 // Step on the updates that end where the updates of a 30 FPS game end after a level entry. The game counts an update's ticks after the level code.
                 stepTicks = *tickParity ? 0 : 2;
                 // On a platform that holds him, Buzz's update adds 32 to his downward movement: 8 per tick of speed in an update of two ticks, 32 in an update of one.
-                if ((flags & 0x10) && !jumping && *fall && !TwoTickStep::pair) { // a landing clears his speed; the update of a SlopeFix pair has two ticks
+                if ((flags & 0x10) && !jumping && *fall && !TwoTickStep::pair && !TwoTickStep::skipped) { // a landing clears his speed; a pair of SlopeFix has one update, of two ticks
                     *fall -= 24;
                     // With 144 to 179 units of movement his next update can miss the floor without landing him anew, and he sinks into the platform. The 30 FPS cycle lands him with 180: two ticks at a speed of 90.
                     if (*fall >= 144 && *fall < 180)
@@ -878,13 +899,22 @@ DWORD WINAPI Init(LPVOID bDelay)
             void operator()(injector::reg_pack& regs)
             {
                 const int whole = (int)regs.eax / *reinterpret_cast<int*>(regs.esp + 0x44); // the angle moves by angular velocity / divisor per two ticks
-                if (stepTicks) { // the game's step, or in an update of one tick its larger half
-                    regs.eax = stepTicks == *speedMultiplier ? whole : whole - whole / 2;
+                if (stepTicks) { // the game's step, also on a frame without an update of SlopeFix, or in an update of one tick its larger half
+                    regs.eax = stepTicks == *speedMultiplier || TwoTickStep::skipped ? whole : whole - whole / 2;
+                    if (TwoTickStep::pair) return; // no mark in the first frame of a pair: near Buzz, the next frame has to turn the platform by this step with an update
+                } else if (TwoTickStep::pair) {
+                    // The first frame of a pair, whose update of two ticks turned the platform. Half of the queued step is taken back, so that the platform shows halfway, as Buzz does:
+                    // that half is the step that the frame without an update applies. ecx: the angle that the game adds the step to.
+                    auto& platform = TwoTickStep::platforms[regs.ebx];
+                    regs.eax = platform.turn[2] - platform.turn[2] / 2;
+                    platform.angle[2] -= regs.eax;
+                    regs.ecx -= regs.eax;
                 } else {
                     // On the stop that its angular velocity points away from, the step before took the platform there and the game reversed the velocity: no second half follows.
                     const bool stopped = (int)regs.ecx == 4 * *reinterpret_cast<int*>(regs.esp + (whole < 0 ? 0x40 : 0x3C)); // ecx: the angle
                     regs.eax = stopped ? 0 : whole / 2;
                 }
+                TwoTickStep::tilting |= 1u << regs.ebx; // ebx: the platform
             }
         };
         injector::MakeInline<TiltStep>(pattern.get_first(0x1B6));
