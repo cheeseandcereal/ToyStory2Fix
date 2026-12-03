@@ -128,17 +128,14 @@ DWORD WINAPI Init(LPVOID bDelay)
         });
     }
 
-    /* Allow copyright/ESRB screen to be skipped immediately */
+    /* Open the main menu directly, without the copyright/ESRB screens, intro videos and title screen */
     if (iniReader.ReadBoolean(INI_KEY, "SkipSplash", true)) {
-        pattern = hook::pattern("66 8B 3D ? ? ? ? 83 C4 1C"); //438586
-        struct CopyrightHook
-        {
-            void operator()(injector::reg_pack& regs)
-            {
-                _asm mov di, 1
-            }
-
-        }; injector::MakeInline<CopyrightHook>(pattern.get_first(0), pattern.get_first(7));
+        pattern = hook::pattern("6A 0A E8 ? ? ? ? 53 55 89 35 ? ? ? ? E8 ? ? ? ? 83 C4 10 85 C0 75"); //49D9BD
+        injector::MakeNOP(pattern.get_first(2), 5); // the call that shows the copyright and ESRB screens
+        injector::MakeNOP(pattern.get_first(15), 5); // the call that plays the first intro video
+        injector::WriteMemory<uint8_t>(pattern.get_first(25), 0xEB, true); // jne -> jmp: skip the other videos, as the game does after an interrupted video
+        pattern = hook::pattern("83 F8 FF 57 BB 17 00 00 00 0F 84"); //437FBB
+        injector::WriteMemory<uint16_t>(pattern.get_first(9), 0xE990, true); // je -> jmp: open the main menu instead of the title screen, as the game does on return from a submenu
     }
 
     /* Start the game with the chosen music and sfx volume */
