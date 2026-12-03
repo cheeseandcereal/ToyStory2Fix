@@ -1,24 +1,33 @@
 # Toy Story 2 Fix
-Toy Story 2 Fix is a program that fixes and enhances Toy Story 2 for the PC. Features include:
+
+Toy Story 2 Fix is a program that fixes and enhances Toy Story 2 for the PC. Features include (but are not limited to):
+
 * Fixes the "Unable to Enumerate Device" error.
-* Fixes the framerate issues that can occur on modern PCs.
-* Fixes texture-mapping bugs and the disk launcher and Zurg behaviour at 60 FPS.
-* Allows the player to immediately skip the ESRB and Copyright screens.
+* Fixes various framerate issues, reduce lag frames, and reduce input latency.
+* Bypasses registry lookups, allowing for a true "portable" mode.
+* Reworked windows, allowing either borderless fullscreen or windowed mode natively.
+* Automatic resolution selection (or manual in the config), skipping pre-game resolution picker.
 * Allows the game to be played in widescreen with no 3D stretching.
-* Increases the render distance of levels.
+* Bypasses registry lookups, allowing for a true "portable" mode.
+* Skips intro splash screens and go straight to main menu.
+* Allows setting the game's starting volume.
+* Various gameplay fixes for 60fps, removing unintended bugs including disk targeting, slopes/tilting platforms, floating emeny retreating, fan/conveyor speed, and more.
+* Better controller support: right stick camera, bindable D-pad and triggers, controller use in the controls menu, shared bindings, allow uninverting first-person mode.
+* Automatically reset/re-initialize various things like airport fans and tarmac puzzle cutscene which normally require restarting the game.
+* Fixes some texture mapping/flickering bugs.
+* Optional ability to uncap texture size output limit and display/allow higher resolution textures.
 * Works on every regional release of the game.
-* Runs without the game's registry entries: the data and CD files are loaded from the folder of `toy2.exe`.
-* Skips the graphics picker and starts in borderless fullscreen or a resizable window at a chosen resolution.
-* Makes first-person Up look up and Down look down.
-* Better controller support: right stick camera, bindable D-pad and triggers, controller use in the controls menu and shared bindings.
 
-# Download
-Get the latest version [from the releases page](https://github.com/cheeseandcereal/ToyStory2Fix/releases/latest). Extract the ZIP file into the folder you installed Toy Story 2 into.
+## Download
 
-# Configuration
-You can enable or disable any part of the patch by opening the `scripts\ToyStory2Fix.ini` file and setting the options to `true` or `false`.
+Get the latest version [from the releases page](https://github.com/cheeseandcereal/ToyStory2Fix/releases/latest). Extract the ZIP file into your Toy Story 2 game folder (alongside `toy2.exe`).
+
+## Configuration
+
+You can enable or disable any part of the patch by opening the `scripts\ToyStory2Fix.ini` file and setting the options to `true` or `false` (or in some cases, a number).
 
 ## Resolution/Display Config
+
 The pre-game display setup/resolution picker is skipped, and replaced with controls in this program. Defaults:
 
 ```ini
@@ -36,15 +45,18 @@ In windowed mode (`Fullscreen = false`), the image stretches to fills the window
 Command-line options are supported and override the ini i.e.:
 
 ```text
-toy2.exe --windowed -w 640 -h 480
-toy2.exe --fullscreen -w 1600 -h 900
+toy2.exe --windowed -w 1600 -h 900
+toy2.exe --fullscreen -w 640 -h 480
 ```
 
-# Building
-## Windows
+## Building
+
+### Windows
+
 Run `premake5.bat`, then build `build\ToyStory2Fix.sln` (Release, Win32) with Visual Studio.
 
-## Linux
+### Linux
+
 Requires `clang-cl`, `lld-link` and an unpacked MSVC/Windows SDK (for example from [xwin](https://github.com/Jake-Shadle/xwin)) laid out as `crt/{include,lib/x86}` and `sdk/{include/{ucrt,shared,um},lib/{ucrt,um}/x86}`:
 
 ```bash
