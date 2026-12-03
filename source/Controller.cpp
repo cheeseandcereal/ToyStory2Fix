@@ -1,10 +1,13 @@
-#pragma once
+#include "stdafx.h"
+#include "Features.h"
+#include "Game.h"
 #define DIRECTINPUT_VERSION 0x0500
 #include <dinput.h>
 
-namespace Controller
+namespace
 {
-    constexpr uint16_t Menu = 0x08, Up = 0x10, Right = 0x20, Down = 0x40, Left = 0x80, CameraLeft = 0x100, CameraRight = 0x200, Cancel = 0x1000, Jump = 0x4000;
+    using Game::Jump;
+    constexpr uint16_t Menu = 0x08, Up = 0x10, Right = 0x20, Down = 0x40, Left = 0x80, CameraLeft = 0x100, CameraRight = 0x200, Cancel = 0x1000;
     constexpr int DpadUp = 0x422, DpadRight = 0x423, DpadDown = 0x424, DpadLeft = 0x425, LeftTrigger = 0x426, RightTrigger = 0x427; // pseudo-keys after the 32 joystick buttons
 
     struct Binding { int key; uint32_t actions; };
@@ -95,7 +98,7 @@ namespace Controller
             *actions |= camera;
             return result;
         }
-        // ponytail: Xbox-style combined Z; independent simultaneous triggers require XInput.
+        // Xbox-style combined Z; independent simultaneous triggers require XInput.
         int z = state->lZ - 0x8000;
         if (!hasTriggers) triggers = 0;
         else if (z >= engage) triggers = 16;
@@ -180,7 +183,6 @@ namespace Controller
     uint16_t* previousPauseActions;
     uint16_t* pausePage;
     void (__cdecl* pauseMenu)();
-    void (__cdecl* updateGameInput)(); // derives gameplay input from the current actions
 
     void __cdecl SpecialPauseMenu()
     {
@@ -189,7 +191,7 @@ namespace Controller
         bool discard = *pausePage == 2 || *pausePage == 3; // Volume or exit confirmation
         bool openShortMenu = (pressed & Cancel) || (discard && (pressed & 1)); // bit 1 opens the short menu natively
         if ((pressed & Menu) || ((current & Cancel) && (pressed & Jump)))
-            updateGameInput(); // held buttons must not fire again when gameplay resumes
+            Game::updateGameInput(); // held buttons must not fire again when gameplay resumes
         if (!openShortMenu && !(discard && (pressed & Menu))) {
             pauseMenu();
             return;
@@ -214,8 +216,76 @@ namespace Controller
             if (regs.ecx) { // cancel was pressed
                 regs.edx &= ~0xFFFFu; // dx: the item to act on
                 *pauseSelection = 0;
-                updateGameInput();
+                Game::updateGameInput();
             }
         }
     };
+}
+
+void Controller::Install(CIniReader& iniReader, bool specialPauseMenu)
+{
+    hook::pattern pattern;
+    /* Make first-person Up look up and Down look down */
+    if (iniReader.ReadBoolean(INI_KEY, "UninvertCamera", true)) {
+        pattern = hook::pattern("C7 05 ? ? ? ? 00 00 00 00 8B 6C 24 48 8B C3 0F AF C6"); //403FB3
+        injector::WriteMemory<uint16_t>(pattern.get_first(0), 0x2583, true); // mov dword [x], 0 -> and dword [x], 0 (3 bytes shorter)
+        injector::WriteMemory<uint32_t>(pattern.get_first(6), 0x90DFF700, true); // imm8 0; neg edi (manual pitch delta); nop
+    }
+
+    /* Better controller support */
+    enhanced = iniReader.ReadBoolean(INI_KEY, "EnhancedControllerSupport", true);
+    rightStickCamera = iniReader.ReadBoolean(INI_KEY, "BindRightAnalogStickToCamera", true);
+    if (enhanced || rightStickCamera) {
+        pattern = hook::pattern("66 8B 3D ? ? ? ? BB C0 2B 00 00"); //414C6E
+        actions = *pattern.get_first<uint16_t*>(3);
+        pattern = hook::pattern("68 ? ? ? ? 6A 50 50 8B 08 FF 51 24"); //414C47
+        injector::MakeCALL(pattern.get_first(8), ReadJoystick); // replaces mov ecx,[eax]; call [ecx+24h] (GetDeviceState)
+    }
+    if (enhanced) {
+        pattern = hook::pattern("B9 ? ? ? ? 8B 31 81 FE 00 04 00 00 7C 15"); //414C91
+        bindings = *pattern.get_first<Binding*>(1);
+        pattern = hook::pattern("A3 ? ? ? ? 89 0D ? ? ? ? 66 89 3D ? ? ? ? 5F 5E 5D 5B C3"); //414DF4
+        movement = *pattern.get_first<int32_t*>(1);
+
+        // Apply controller defaults after the optional Toy299.sav load (the original call is a no-op)
+        pattern = hook::pattern("E8 ? ? ? ? E8 ? ? ? ? E8 ? ? ? ? 5E 5D 5B 81 C4 04 02 00 00 C3"); //48E96F
+        injector::MakeCALL(pattern.get_first(5), ApplyProfileDefaults);
+
+        pattern = hook::pattern("E8 ? ? ? ? 8B F0 83 FE FF 0F 84"); //49C923
+        capture = injector::MakeCALL(pattern.get_first(0), Capture).get();
+        pattern = hook::pattern("50 E8 ? ? ? ? 8B ? 24 18 8B F8 A1"); //49C4EF
+        bindingName = injector::MakeCALL(pattern.get_first(1), BindingName).get();
+
+        // Rebinding replaces only the selected action's key, so several actions can share a key or button
+        pattern = hook::pattern("? E8 ? ? ? ? 56 E8 ? ? ? ? 8B ? ? ? ? ? C7 05"); //49C9B5
+        injector::MakeNOP(pattern.get_first(7), 5); // call that removed the key from every binding
+
+        // Operate the controls menu with the controller
+        pattern = hook::pattern("89 15 ? ? ? ? 7D 0D BA 80 00 00 00"); //414DA7
+        directions = *pattern.get_first<uint32_t*>(2);
+        pattern = hook::pattern("3B E8 75 09 E8 ? ? ? ? 89 44 24 ?"); //43777E
+        configure = injector::MakeCALL(pattern.get_first(4), Configure).get();
+        uintptr_t configureAddress = (uintptr_t)configure; //49C420
+        hook::range_pattern(configureAddress, configureAddress + 0x600, "E8 ? ? ? ? 83 C4 04 84 C0").for_each_result([](const hook::pattern_match& match) {
+            keyPressed = injector::MakeCALL(match.get<void>(), KeyPressed).get(); // the menu's five key checks
+        });
+        pattern = hook::pattern("75 ? 68 ? ? ? ? 68 ? 00 00 00 68 A0 00 00 00 E8 ? ? ? ? 68 00 06 00 00 6A 01 53 68 ? ? ? ? 68 ? 00 00 00"); //49C6D6
+        injector::WriteMemory(pattern.get_first(3), "ABto select, jump to change", true); // AB are the game's arrow glyphs
+        injector::WriteMemory(pattern.get_first(31), "menu to accept, esc to cancel", true);
+    }
+
+    if (specialPauseMenu) {
+        pattern = hook::pattern("83 C4 08 E8 ? ? ? ? 5F 5E 5D 5B 83 C4 20 C3"); //49E5FC
+        auto menu = injector::MakeCALL(pattern.get_first(3), SpecialPauseMenu); //49F4B0
+        pauseMenu = menu.get();
+        pauseActions = injector::ReadMemory<uint16_t*>(menu + 3); // mov ax,[current]
+        previousPauseActions = injector::ReadMemory<uint16_t*>(menu + 28); // test [previous],bl
+        pausePage = injector::ReadMemory<uint16_t*>(menu + 0x39); // mov word ptr [page],4
+    } else if (enhanced) {
+        // Cancel on the pause menu's main page selects continue
+        pattern = hook::pattern("3B CE 74 09 66 89 35 ? ? ? ? EB 05 66 3B D6 75 46"); //49F96C
+        pauseSelection = *pattern.get_first<uint16_t*>(7);
+        pattern = hook::pattern("3B CE 0F 85 ? ? ? ? 66 3B D6 75 46"); //49F5EC
+        injector::MakeInline<PauseCancel>(pattern.get_first(0), pattern.get_first(8)); // cmp ecx,esi; jne (do nothing)
+    }
 }
