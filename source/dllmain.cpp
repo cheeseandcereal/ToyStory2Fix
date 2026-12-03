@@ -1041,16 +1041,19 @@ DWORD WINAPI Init(LPVOID bDelay)
     }
 
     /* Better controller support */
-    bool enhancedController = iniReader.ReadBoolean(INI_KEY, "EnhancedControllerSupport", true);
-    if (enhancedController) {
+    Controller::enhanced = iniReader.ReadBoolean(INI_KEY, "EnhancedControllerSupport", true);
+    Controller::rightStickCamera = iniReader.ReadBoolean(INI_KEY, "BindRightAnalogStickToCamera", true);
+    if (Controller::enhanced || Controller::rightStickCamera) {
         pattern = hook::pattern("66 8B 3D ? ? ? ? BB C0 2B 00 00"); //414C6E
         Controller::actions = *pattern.get_first<uint16_t*>(3);
+        pattern = hook::pattern("68 ? ? ? ? 6A 50 50 8B 08 FF 51 24"); //414C47
+        injector::MakeCALL(pattern.get_first(8), Controller::ReadJoystick); // replaces mov ecx,[eax]; call [ecx+24h] (GetDeviceState)
+    }
+    if (Controller::enhanced) {
         pattern = hook::pattern("B9 ? ? ? ? 8B 31 81 FE 00 04 00 00 7C 15"); //414C91
         Controller::bindings = *pattern.get_first<Controller::Binding*>(1);
         pattern = hook::pattern("A3 ? ? ? ? 89 0D ? ? ? ? 66 89 3D ? ? ? ? 5F 5E 5D 5B C3"); //414DF4
         Controller::movement = *pattern.get_first<int32_t*>(1);
-        pattern = hook::pattern("68 ? ? ? ? 6A 50 50 8B 08 FF 51 24"); //414C47
-        injector::MakeCALL(pattern.get_first(8), Controller::ReadJoystick); // replaces mov ecx,[eax]; call [ecx+24h] (GetDeviceState)
 
         // Apply controller defaults after the optional Toy299.sav load (the original call is a no-op)
         pattern = hook::pattern("E8 ? ? ? ? E8 ? ? ? ? E8 ? ? ? ? 5E 5D 5B 81 C4 04 02 00 00 C3"); //48E96F
@@ -1092,7 +1095,7 @@ DWORD WINAPI Init(LPVOID bDelay)
         Controller::pauseActions = injector::ReadMemory<uint16_t*>(menu + 3); // mov ax,[current]
         Controller::previousPauseActions = injector::ReadMemory<uint16_t*>(menu + 28); // test [previous],bl
         Controller::pausePage = injector::ReadMemory<uint16_t*>(menu + 0x39); // mov word ptr [page],4
-    } else if (enhancedController) {
+    } else if (Controller::enhanced) {
         // Cancel on the pause menu's main page selects continue
         pattern = hook::pattern("3B CE 74 09 66 89 35 ? ? ? ? EB 05 66 3B D6 75 46"); //49F96C
         Controller::pauseSelection = *pattern.get_first<uint16_t*>(7);

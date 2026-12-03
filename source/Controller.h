@@ -16,6 +16,7 @@ namespace Controller
     int32_t* movement; // X, Y walking input; the game writes it only while the left stick is deflected
     uint32_t* directions; // Up/Down/Left/Right from the left stick
     uint16_t camera, triggers; // right stick and trigger states, kept between frames for hysteresis
+    bool enhanced, rightStickCamera; // EnhancedControllerSupport and BindRightAnalogStickToCamera
     int (__cdecl* capture)();
     const char* (__cdecl* bindingName)(int key);
     int (__cdecl* configure)();
@@ -81,14 +82,22 @@ namespace Controller
             return result;
         // The game uses one joystick interface for the process lifetime.
         DIDEVICEOBJECTINSTANCEA object = {sizeof(object)};
-        static const bool hasZ = SUCCEEDED(device->GetObjectInfo(&object, DIJOFS_Z, DIPH_BYOFFSET));
-        int rx = state->lRx - 0x8000, engage = 0x8000 * 35 / 100, release = 0x8000 * 25 / 100; // 0-65535 axis range, as the game assumes for X/Y
-        if (rx <= -engage) camera = CameraLeft;
+        auto hasAxis = [&](DWORD offset) { return SUCCEEDED(device->GetObjectInfo(&object, offset, DIPH_BYOFFSET)); };
+        // Xbox controllers report the right stick on Rx and both triggers on Z. Controllers with an Rz axis, such as PlayStation ones, report the right stick on Z.
+        static const bool stickOnZ = hasAxis(DIJOFS_RZ);
+        static const bool hasStick = hasAxis(stickOnZ ? DIJOFS_Z : DIJOFS_RX), hasTriggers = !stickOnZ && hasAxis(DIJOFS_Z);
+        int rx = (stickOnZ ? state->lZ : state->lRx) - 0x8000, engage = 0x8000 * 35 / 100, release = 0x8000 * 25 / 100; // 0-65535 axis range, as the game assumes for X/Y
+        if (!rightStickCamera || !hasStick) camera = 0;
+        else if (rx <= -engage) camera = CameraLeft;
         else if (rx >= engage) camera = CameraRight;
         else if ((camera == CameraLeft && rx > -release) || (camera == CameraRight && rx < release)) camera = 0;
+        if (!enhanced) {
+            *actions |= camera;
+            return result;
+        }
         // ponytail: Xbox-style combined Z; independent simultaneous triggers require XInput.
         int z = state->lZ - 0x8000;
-        if (!hasZ) triggers = 0;
+        if (!hasTriggers) triggers = 0;
         else if (z >= engage) triggers = 16;
         else if (z <= -engage) triggers = 32;
         else if ((triggers == 16 && z < release) || (triggers == 32 && z > -release)) triggers = 0;
