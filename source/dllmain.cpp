@@ -794,6 +794,14 @@ DWORD WINAPI Init(LPVOID bDelay)
         }
     }
 
+    /* Start the game with the chosen music and sfx volume */
+    int startupVolume = iniReader.ReadInteger(INI_KEY, "StartupVolume", -1);
+    if (startupVolume >= 0 && startupVolume <= 10) { // the range of the game's volume sliders
+        pattern = hook::pattern("6A 08 6A 08 66 89 ? ? ? ? ? 89 ? ? ? ? ? 66 89 ? ? ? ? ? 66 89 ? ? ? ? ? 66 C7 05 ? ? ? ? 17 00 C6 05 ? ? ? ? C0 C6 05 ? ? ? ? 08 C6 05 ? ? ? ? 08 E8"); //49D94B
+        for (int immediate : {1, 3, 0x35, 0x3C}) // push 8; push 8 (the sfx and music volume to apply); mov [music slider], 8; mov [sfx slider], 8
+            injector::WriteMemory(pattern.get_first(immediate), uint8_t(startupVolume), true);
+    }
+
     /* Fix fast conveyor belts at 60 FPS */
     if (iniReader.ReadBoolean(INI_KEY, "ConveyorFix", true)) {
         pattern = hook::pattern("83 3D ? ? ? ? 20 75 10 68 00 04 00 00 53 53 53 E8"); //42CED7
