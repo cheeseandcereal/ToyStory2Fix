@@ -138,6 +138,12 @@ DWORD WINAPI Init(LPVOID bDelay)
         injector::WriteMemory<uint16_t>(pattern.get_first(9), 0xE990, true); // je -> jmp: open the main menu instead of the title screen, as the game does on return from a submenu
     }
 
+    /* Skip the cutscene videos */
+    if (iniReader.ReadBoolean(INI_KEY, "SkipCutscenes", false)) {
+        pattern = hook::pattern("A1 ? ? ? ? 85 C0 75 10 8B 54 24 0C 52 E8"); //49AC13
+        injector::WriteMemory<uint8_t>(pattern.get_first(7), 0xEB, true); // jne -> jmp: return without playing the video, as the game does with its own switch that turns the videos off
+    }
+
     /* Start the game with the chosen music and sfx volume */
     int startupVolume = iniReader.ReadInteger(INI_KEY, "StartupVolume", -1);
     if (startupVolume >= 0 && startupVolume <= 10) { // the range of the game's volume sliders
