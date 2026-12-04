@@ -38,7 +38,7 @@ namespace
 
     Driver** drivers;
     Driver** selectedDriver;
-    bool widescreen, originalActivationRange, uncapTextureSize;
+    bool originalActivationRange, uncapTextureSize;
     bool fullscreen = true;
     int width, height; // nonpositive dimensions are automatic
     int (__cdecl* initDisplay)(HWND, void*, Device*, void*, uint32_t);
@@ -139,7 +139,7 @@ namespace
         const std::initializer_list<SIZE> modes16x9 = {
             {1024, 576}, {1280, 720}, {1366, 768}, {1600, 900}, {1920, 1080}
         };
-        const auto& modes = fullscreen && widescreen ? modes16x9 : modes4x3;
+        const auto& modes = fullscreen ? modes16x9 : modes4x3;
         const int margin = fullscreen ? 0 : 1; // windowed selects strictly smaller, fullscreen is equal or smaller
         SIZE selected = *modes.begin();
         for (SIZE mode : modes) {
@@ -207,10 +207,8 @@ namespace
                 **pattern.get_first<uint32_t*>(2) = side;
             }
         }
-        if (widescreen) {
-            const auto* renderSize = (const uint32_t*)(*context + 0x08); // backbuffer width and height
-            ApplyWidescreen(renderSize[0], renderSize[1]);
-        }
+        const auto* renderSize = (const uint32_t*)(*context + 0x08); // backbuffer width and height
+        ApplyWidescreen(renderSize[0], renderSize[1]);
         return result;
     }
 
@@ -317,7 +315,6 @@ void Display::Install(CIniReader& iniReader)
     injector::MakeCALL(pattern.get_first(0), SelectDevice);
 
     /* Render at a fixed size into a borderless fullscreen or resizable window */
-    widescreen = iniReader.ReadBoolean(INI_KEY, "Widescreen", true);
     originalActivationRange = iniReader.ReadBoolean(INI_KEY, "OriginalActivationRange", true);
     uncapTextureSize = iniReader.ReadBoolean(INI_KEY, "UncapTextureSize", false);
     fullscreen = iniReader.ReadBoolean(INI_KEY, "Fullscreen", true);
@@ -362,10 +359,8 @@ void Display::Install(CIniReader& iniReader)
     injector::MakeNOP(pattern.get_first(0), 5); // the matching Unlock
 
     /* Fix "Unable to enumerate a suitable device - thanks hdc0 */
-    if (iniReader.ReadBoolean(INI_KEY, "IgnoreVRAM", true)) {
-        pattern = hook::pattern("74 44 8B 8A 50 01 00 00 8B 91 64 03 00 00"); //4ACAC2
-        injector::WriteMemory<uint8_t>(pattern.get_first(0), '\xEB', true);
-    }
+    pattern = hook::pattern("74 44 8B 8A 50 01 00 00 8B 91 64 03 00 00"); //4ACAC2
+    injector::WriteMemory<uint8_t>(pattern.get_first(0), '\xEB', true);
 
     /* Increase Render Distance to Max */
     if (iniReader.ReadBoolean(INI_KEY, "IncreaseRenderDistance", true)) {
