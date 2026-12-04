@@ -144,6 +144,33 @@ DWORD WINAPI Init(LPVOID bDelay)
         injector::WriteMemory<uint8_t>(pattern.get_first(7), 0xEB, true); // jne -> jmp: return without playing the video, as the game does with its own switch that turns the videos off
     }
 
+    /* Skip unnecessary waits and redundant loading */
+    if (iniReader.ReadBoolean(INI_KEY, "ReduceLoads", true)) {
+        // The binary NGN shape parser discards the ftell results on either side of its chunk dispatch.
+        auto beforeShapeDispatch = hook::pattern("56 E8 D9 30 00 00 8B 44 24 1C 83 C4 14 83 F8 44"); //4CC9A9
+        auto afterShapeDispatch = hook::pattern("56 E8 51 30 00 00 83 C4 04 85 FF 75 1A"); //4CCA31
+        if (beforeShapeDispatch.size() == 1 && afterShapeDispatch.size() == 1) {
+            injector::MakeNOP(beforeShapeDispatch.get_first(1), 5);
+            injector::MakeNOP(afterShapeDispatch.get_first(1), 5);
+        }
+
+        pattern = hook::pattern("C7 00 00 00 00 00 33 FF E8 ? ? ? ? 83 C4 08 85 C0 0F 84 60 01 00 00 50 E8 ? ? ? ? 83 C4 04 68 00 00 01 00 57 56 FF 15"); //4A3F25
+        if (pattern.size() == 1) {
+            uint8_t skipWavProbe[] = {0x83, 0xC4, 0x08, 0xEB, 0x14}; // add esp, 8; jmp past fopen/fclose to the mmioOpenA arguments
+            injector::WriteMemoryRaw(pattern.get_first(8), skipWavProbe, sizeof(skipWavProbe), true);
+        }
+
+        pattern = hook::pattern("3B C5 75 14 39 6C 24 1C 75 0E BB 18 00 00 00"); //43A0D5
+        if (pattern.size() == 1) {
+            for (int branch : {2, 8}) // jne -> jg: only a positive token or coin countdown needs the 120-tick delay
+                injector::WriteMemory<uint8_t>(pattern.get_first(branch), 0x7F, true);
+        }
+
+        pattern = hook::pattern("74 0A 55 57 E8 ? ? ? ? 83 C4 08 53 56"); //49AB9F
+        if (pattern.size() == 1)
+            injector::WriteMemory<uint8_t>(pattern.get_first(1), 0x72, true); // no background card: jump past the wait to the video playback check
+    }
+
     /* Start the game with the chosen music and sfx volume */
     int startupVolume = iniReader.ReadInteger(INI_KEY, "StartupVolume", -1);
     if (startupVolume >= 0 && startupVolume <= 10) { // the range of the game's volume sliders
