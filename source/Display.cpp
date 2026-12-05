@@ -41,6 +41,7 @@ namespace
     bool originalActivationRange, uncapTextureSize;
     bool fullscreen = true;
     int width, height; // nonpositive dimensions are automatic
+    float aspectScale; // (4/3) / (render width / render height): the width of a 4:3 picture as a fraction of the render width
     int (__cdecl* initDisplay)(HWND, void*, Device*, void*, uint32_t);
     using ErrorHandler = void (__cdecl*)(const char* format, ...);
     ErrorHandler (__cdecl* getErrorHandler)(const char* file, int line);
@@ -228,14 +229,13 @@ namespace
     namespace Sky
     {
         float* imageWidth; // the level's sky image width; a tile spans textureWidth / imageWidth of the screen width
-        float narrowing; // (4/3) / (width / height)
         float tileDivisor, scroll; // read by the game: imageWidth adjusted for the tile width, screen widths scrolled per full turn
         const float pitchDivisor = 0.75f * 3.0f / (4.0f * (float)M_PI); // replaces aspect * 3/(4 pi): the vertical view is unchanged
         void (__cdecl* update)(int pitch, int yaw);
 
         void __cdecl Update(int pitch, int yaw)
         {
-            tileDivisor = *imageWidth / narrowing;
+            tileDivisor = *imageWidth / aspectScale;
             update(pitch, yaw);
         }
     }
@@ -259,16 +259,57 @@ namespace
         }
     }
 
+    namespace Hud
+    {
+        // A queued 2D sprite of the game: x and width are fractions of the render width
+        struct Sprite { uint8_t reserved[0x0C]; float x; uint8_t reserved2[0x30]; float width; };
+        static_assert(offsetof(Sprite, width) == 0x40);
+        int16_t narrow; // set by the HUD function (as a word) or the dialog box call, cleared before the frame is rendered: sprites queued meanwhile are narrowed
+        int16_t* flares; // the game's flag, set while it queues the sprites of its lens flares
+        float origin = 0.5f; // the x that keeps its place: 0 left edge, 0.5 center, 1 right edge
+        // By HUD widget. The HUD function handles widget 7 last, which leaves 0.5 for the dialog box, the pause menu and all other text.
+        const float origins[10] = { 0, 1, 0, 1, 1, 1, 0.5f, 0.5f, 1, 1 };
+        void* slideWidget; // the game's function that slides a HUD widget in or out, after the replaced instructions
+        void (__cdecl* queue)(Sprite*);
+        void (__cdecl* updateSubtitleBox)();
+
+        // Queue and UpdateSubtitleBox end in a call that the compiler emits as a jump: the game's function runs at its original stack depth.
+        void __cdecl Queue(Sprite* sprite)
+        {
+            if (narrow || *flares) {
+                const float fixed = *flares ? sprite->x + sprite->width / 2 : origin; // a lens flare sprite keeps its center, which is projected from its light
+                sprite->x = fixed + (sprite->x - fixed) * aspectScale;
+                sprite->width *= aspectScale;
+            }
+            queue(sprite);
+        }
+
+        void __cdecl UpdateSubtitleBox() { narrow = 1; updateSubtitleBox(); }
+        void __cdecl End() { narrow = 0; }
+
+        // The HUD function queues each widget's sprites between the widget's slide call and the next one.
+        __declspec(naked) void SetWidgetOrigin()
+        {
+            __asm {
+                push esi                        // replaced instructions
+                mov esi, [esp + 8]              // widget
+                mov eax, origins[esi * 4]
+                mov origin, eax
+                jmp dword ptr [slideWidget]
+            }
+        }
+    }
+
     void ApplyWidescreen(uint32_t renderWidth, uint32_t renderHeight)
     {
         const float aspect = float(renderWidth) / float(renderHeight);
         const float cameraAspect = 1.0f / aspect;
+        aspectScale = (4.0f / 3.0f) / aspect;
         auto pattern = hook::pattern("C7 40 44 00 00 40 3F"); //4CE08F
         injector::WriteMemory(pattern.get_first(3), cameraAspect, true); // mov [eax+44h], height/width
 
         // Match the tile width, scroll per turn and vertical pitch on a 4:3 screen of the same height.
-        Sky::narrowing = (4.0f / 3.0f) / aspect;
-        Sky::scroll = 4.0f * (float)M_PI / 3.0f * Sky::narrowing;
+        Sky::scroll = 4.0f * (float)M_PI / 3.0f * aspectScale;
         pattern = hook::pattern("D8 35 ? ? ? ? 8B 10 83 C4 18"); //48F295
         Sky::imageWidth = *pattern.get_first<float*>(2);
         injector::WriteMemory(pattern.get_first(2), &Sky::tileDivisor, true); // fdiv [imageWidth]
@@ -280,6 +321,25 @@ namespace
         injector::MakeNOP(pattern.get_first(6), 3);
         pattern = hook::pattern("50 51 E8 ? ? ? ? 6A 00 E8 ? ? ? ? 6A 01 E8"); //441250
         Sky::update = injector::MakeCALL(pattern.get_first(2), Sky::Update).get();
+
+        // The HUD, pause menu, dialog box and lens flares keep the proportions of a 4:3 screen of the same height.
+        if (aspectScale < 1.0f) {
+            pattern = hook::pattern("33 C0 66 39 05 ? ? ? ? A3 ? ? ? ? 74 2B"); //44F19F
+            Hud::flares = *pattern.get_first<int16_t*>(5); // cmp [flag], ax in the lens flare function
+            pattern = hook::pattern("81 FF 00 00 00 80 5F 56 75 0A E8 ? ? ? ? 83 C4 04 5E C3 E8 ? ? ? ? 83 C4 04 5E C3"); //4B8D97
+            Hud::queue = injector::MakeCALL(pattern.get_first(20), Hud::Queue).get(); // every queued 2D sprite
+            pattern = hook::pattern("39 2D ? ? ? ? 74 0A E8 ? ? ? ? A1 ? ? ? ? 8B 0D ? ? ? ? 8B 15"); //402AA9
+            Hud::updateSubtitleBox = injector::MakeCALL(pattern.get_first(8), Hud::UpdateSubtitleBox).get(); // dialog box
+            pattern = hook::pattern("BB 05 00 00 00 3B C7 66 89 1D ? ? ? ? 74 09"); //49FD75
+            injector::WriteMemory(pattern.get_first(10), &Hud::narrow, true); // the HUD function's store of 5 to a widget timer that nothing reads: mov [timer], bx
+            pattern = hook::pattern("E8 ? ? ? ? E8 ? ? ? ? E8 ? ? ? ? E8 ? ? ? ? 6A 01 E8 ? ? ? ? 83 C4 04 5F 5E C3"); //49E307
+            injector::MakeCALL(pattern.get_first(15), Hud::End); // no-op call before RenderGame, which queues the full-width sprites
+            pattern = hook::pattern("E8 ? ? ? ? E8 ? ? ? ? E8 ? ? ? ? 6A 01 E8 ? ? ? ? 83 C4 08 E8 ? ? ? ? 5F 5E 5D 5B 83 C4 20 C3"); //49E5E6
+            injector::MakeCALL(pattern.get_first(10), Hud::End); // the same call in paused frames
+            pattern = hook::pattern("66 83 3D ? ? ? ? 00 56 8B 74 24 08 0F 85 9D 00 00 00"); //49FC60
+            Hud::slideWidget = pattern.get_first(13);
+            injector::MakeJMP(pattern.get_first(8), Hud::SetWidgetOrigin); // replaces push esi; mov esi, [esp+8]
+        }
 
         if (!originalActivationRange || cameraAspect == 0.75f) return;
 
