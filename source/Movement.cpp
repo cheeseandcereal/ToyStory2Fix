@@ -296,7 +296,7 @@ void Movement::Install(CIniReader& iniReader)
     TwoTickStep::twoTickPulse = *pattern.get_first<uint8_t*>(0x17); // mov [pulse],dl
 
     /* Fix fast conveyor belts at 60 FPS */
-    if (iniReader.ReadBoolean(INI_KEY, "ConveyorFix", true)) {
+    if (iniReader.ReadBoolean(INI_KEY, "ConveyorFix", false)) {
         pattern = hook::pattern("83 3D ? ? ? ? 20 75 10 68 00 04 00 00 53 53 53 E8"); //42CED7
         for (int call : {0x11, 0x2A, 0x43, 0x60, 0x79}) // one call per belt direction
             pushBuzz = injector::MakeCALL(pattern.get_first(call), PushBuzz).get();
@@ -354,7 +354,7 @@ void Movement::Install(CIniReader& iniReader)
     }
 
     /* Fix fast tilting platforms at 60 FPS */
-    if (iniReader.ReadBoolean(INI_KEY, "TiltingPlatformFix", true)) {
+    if (iniReader.ReadBoolean(INI_KEY, "TiltingPlatformFix", false)) {
         // The game steps a tilting platform once per update: torques for the update's ticks, then an angle step sized for two ticks.
         // At one tick per update, step it with two ticks on every second update and, outside a pair of SlopeFix, queue the angle step in two halves, one per update.
         pattern = hook::pattern("66 83 3D ? ? ? ? 00 55 8B 6C 24 20 56 57 0F 84"); //49EC18
