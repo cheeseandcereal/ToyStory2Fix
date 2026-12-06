@@ -300,6 +300,19 @@ namespace
         }
     }
 
+    // A queued 2D sprite's texture rectangle starts on texel edges, so a pixel centred on the sprite's left or top edge can sample the texel before it: those two
+    // edges move inwards. Corners from 0x48: bottom left, top left, bottom right, top right. The call at the end is emitted as a jump, as in the wrappers above.
+    void (__cdecl* queueSprite)(float*);
+    void __cdecl InsetSprite(float* sprite)
+    {
+        static constexpr float inset = 1.0f / 65536.0f;
+        float* uv = sprite + 0x48 / sizeof(float);
+        const float u = uv[4] < uv[0] ? -inset : inset, v = uv[1] < uv[3] ? -inset : inset; // towards the opposite edge
+        uv[0] += u; uv[2] += u;
+        uv[3] += v; uv[7] += v;
+        queueSprite(sprite);
+    }
+
     void ApplyWidescreen(uint32_t renderWidth, uint32_t renderHeight)
     {
         const float aspect = float(renderWidth) / float(renderHeight);
@@ -454,5 +467,11 @@ void Display::Install(CIniReader& iniReader)
             for (size_t i = 0; i < 4; ++i)
                 injector::WriteMemory(pattern.get(i).get<void>(8), &reflectionOffset, true); // fadd or fsubr [1]
         }
+    }
+
+    /* Fix stray pixels at the left and top edges of 2D sprites */
+    if (iniReader.ReadBoolean(INI_KEY, "SpriteFix", true)) {
+        pattern = hook::pattern("81 FF 00 00 00 80 5F 56 75 0A E8 ? ? ? ? 83 C4 04 5E C3 E8 ? ? ? ? 83 C4 04 5E C3"); //4B8D97
+        queueSprite = injector::MakeCALL(pattern.get_first(20), InsetSprite).get(); // every queued 2D sprite
     }
 }

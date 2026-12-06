@@ -16,6 +16,7 @@ Toy Story 2 Fix is a program that fixes and enhances Toy Story 2 for the PC. Fea
 * Better controller support: right stick camera, bindable D-pad and triggers, controller use in the controls menu, shared bindings, allow uninverting first-person mode.
 * Automatically reset/re-initialize various things like airport fans and tarmac puzzle cutscene which normally require restarting the game.
 * Fixes some texture mapping/flickering bugs.
+* Fixes stray lines of pixels at the edges of HUD icons and other 2D sprites.
 * Optional ability to uncap texture size output limit and display/allow higher resolution textures.
 * Works on every regional release of the game.
 
