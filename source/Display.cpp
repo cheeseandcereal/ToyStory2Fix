@@ -42,6 +42,7 @@ namespace
     bool fullscreen = true;
     int width, height; // nonpositive dimensions are automatic
     float aspectScale; // (4/3) / (render width / render height): the width of a 4:3 picture as a fraction of the render width
+    float* canvasWidth; // the width of the game's 2D canvas: 512 in a level, on the level select and on the save pages, 320 on the other screens
     int (__cdecl* initDisplay)(HWND, void*, Device*, void*, uint32_t);
     using ErrorHandler = void (__cdecl*)(const char* format, ...);
     ErrorHandler (__cdecl* getErrorHandler)(const char* file, int line);
@@ -228,14 +229,13 @@ namespace
 
     namespace Sky
     {
-        float* imageWidth; // the level's sky image width; a tile spans textureWidth / imageWidth of the screen width
-        float tileDivisor, scroll; // read by the game: imageWidth adjusted for the tile width, screen widths scrolled per full turn
+        float tileDivisor, scroll; // read by the game: canvasWidth adjusted for the tile width (a tile spans textureWidth / canvasWidth of the screen width), screen widths scrolled per full turn
         const float pitchDivisor = 0.75f * 3.0f / (4.0f * (float)M_PI); // replaces aspect * 3/(4 pi): the vertical view is unchanged
         void (__cdecl* update)(int pitch, int yaw);
 
         void __cdecl Update(int pitch, int yaw)
         {
-            tileDivisor = *imageWidth / aspectScale;
+            tileDivisor = *canvasWidth / aspectScale;
             update(pitch, yaw);
         }
     }
@@ -259,25 +259,42 @@ namespace
         }
     }
 
-    namespace Hud
+    namespace Sprites
     {
         // A queued 2D sprite of the game: x and width are fractions of the render width
         struct Sprite { uint8_t reserved[0x0C]; float x; uint8_t reserved2[0x30]; float width; };
         static_assert(offsetof(Sprite, width) == 0x40);
         int16_t narrow; // set by the HUD function (as a word) or the dialog box call, cleared before the frame is rendered: sprites queued meanwhile are narrowed
         int16_t* flares; // the game's flag, set while it queues the sprites of its lens flares
+        float flareCanvas; // the lens flare function's canvas width: 512 units across a 4:3 picture of the same height
+        const int32_t* levelFile; // the game's level file index: 1-15 in a level, 16 on the level select, the save pages and the movie viewer
+        int levelSelect; // 1 while the level select renders its scene and queues the sprites in front of its frame, 2 while it queues the frame
         float origin = 0.5f; // the x that keeps its place: 0 left edge, 0.5 center, 1 right edge
-        // By HUD widget. The HUD function handles widget 7 last, which leaves 0.5 for the dialog box, the pause menu and all other text.
+        // By HUD widget. The HUD function handles widget 7 last, which leaves 0.5 for everything queued outside the widgets.
         const float origins[10] = { 0, 1, 0, 1, 1, 1, 0.5f, 0.5f, 1, 1 };
         void* slideWidget; // the game's function that slides a HUD widget in or out, after the replaced instructions
         void (__cdecl* queue)(Sprite*);
         void (__cdecl* updateSubtitleBox)();
+        void (__cdecl* renderLevelSelect)(int);
+        void (__cdecl* drawFrame)();
 
-        // Queue and UpdateSubtitleBox end in a call that the compiler emits as a jump: the game's function runs at its original stack depth.
+        // True for a sprite to narrow that is queued outside a level: all but the level select's frame, the movie viewer's sprites and a sprite as wide as the screen.
+        bool OutsideLevel(const Sprite* sprite)
+        {
+            if (levelSelect == 2 || sprite->width >= 1.0f) return false;
+            if (*levelFile != 16) return *canvasWidth == 320.0f; // 512 in a level, 320 on the other screens
+            // Level file 16: 512 on the level select and the save pages. The movie viewer (320) has no backdrop behind its sprites and stays as it is.
+            return *canvasWidth == 512.0f && sprite->x < 1.0f && sprite->x + sprite->width > 0.0f; // a sprite wholly beside the screen stays there: the level select parks two text lines left of it
+        }
+
+        // Queue, UpdateSubtitleBox, RenderLevelSelect and DrawFrame end in a call that the compiler emits as a jump: the game's function runs at its original stack depth.
         void __cdecl Queue(Sprite* sprite)
         {
-            if (narrow || *flares) {
-                const float fixed = *flares ? sprite->x + sprite->width / 2 : origin; // a lens flare sprite keeps its center, which is projected from its light
+            if (narrow || *flares || OutsideLevel(sprite)) {
+                float fixed = origin;
+                if (*flares) fixed = 0; // lens flare sprites are laid out on flareCanvas, which starts at the left screen edge
+                else if (levelSelect == 1 && sprite->x < 0.25f) fixed = 0.045f; // the level select's token total and left arrow: the inner edge of the frame's left bar
+                else if (levelSelect == 1 && sprite->x > 0.75f) fixed = 0.958f; // its right arrow: the inner edge of the right bar
                 sprite->x = fixed + (sprite->x - fixed) * aspectScale;
                 sprite->width *= aspectScale;
             }
@@ -285,7 +302,10 @@ namespace
         }
 
         void __cdecl UpdateSubtitleBox() { narrow = 1; updateSubtitleBox(); }
-        void __cdecl End() { narrow = 0; }
+        void __cdecl EndNarrow() { narrow = 0; }
+        void __cdecl RenderLevelSelect(int effects) { levelSelect = 1; renderLevelSelect(effects); }
+        void __cdecl DrawFrame() { levelSelect = 2; drawFrame(); }
+        void __cdecl EndFrame() { levelSelect = 0; }
 
         // The HUD function queues each widget's sprites between the widget's slide call and the next one.
         __declspec(naked) void SetWidgetOrigin()
@@ -324,8 +344,8 @@ namespace
         // Match the tile width, scroll per turn and vertical pitch on a 4:3 screen of the same height.
         Sky::scroll = 4.0f * (float)M_PI / 3.0f * aspectScale;
         pattern = hook::pattern("D8 35 ? ? ? ? 8B 10 83 C4 18"); //48F295
-        Sky::imageWidth = *pattern.get_first<float*>(2);
-        injector::WriteMemory(pattern.get_first(2), &Sky::tileDivisor, true); // fdiv [imageWidth]
+        canvasWidth = *pattern.get_first<float*>(2);
+        injector::WriteMemory(pattern.get_first(2), &Sky::tileDivisor, true); // fdiv [canvasWidth]
         pattern = hook::pattern("D8 0D ? ? ? ? D9 1D ? ? ? ? D9 05 ? ? ? ? D8 05"); //48F323
         injector::WriteMemory(pattern.get_first(2), &Sky::scroll, true); // fmul [4 pi / 3]
         pattern = hook::pattern("D9 42 44 D8 0D ? ? ? ? D8 3D ? ? ? ? DB 05"); //48F3B4
@@ -335,23 +355,36 @@ namespace
         pattern = hook::pattern("50 51 E8 ? ? ? ? 6A 00 E8 ? ? ? ? 6A 01 E8"); //441250
         Sky::update = injector::MakeCALL(pattern.get_first(2), Sky::Update).get();
 
-        // The HUD, pause menu, dialog box and lens flares keep the proportions of a 4:3 screen of the same height.
+        // Queued 2D sprites and text keep the proportions of a 4:3 screen of the same height, in a level and on the screens around it. A sprite as wide as the screen, the level select's frame and the movie viewer stretch with the screen.
         if (aspectScale < 1.0f) {
             pattern = hook::pattern("33 C0 66 39 05 ? ? ? ? A3 ? ? ? ? 74 2B"); //44F19F
-            Hud::flares = *pattern.get_first<int16_t*>(5); // cmp [flag], ax in the lens flare function
+            Sprites::flares = *pattern.get_first<int16_t*>(5); // cmp [flag], ax in the lens flare function
+            // The game dims and shrinks a lens flare with its light's distance from the canvas center. On flareCanvas that distance is the one of a 4:3 screen.
+            Sprites::flareCanvas = 512.0f * 0.75f * renderWidth / renderHeight;
+            pattern = hook::pattern("D9 05 ? ? ? ? D8 4C 24 44 83 C4 10 D9 5C 24 10"); //44F5DF
+            injector::WriteMemory(pattern.get_first(2), &Sprites::flareCanvas, true); // fld [canvasWidth] in the lens flare function
+            pattern = hook::pattern("BB 00 01 00 00 BD 80 00 00 00 8D 14 F5 00 00 00 00"); //44F643
+            injector::WriteMemory<int32_t>(pattern.get_first(1), lround(Sprites::flareCanvas / 2), true); // mov ebx, 256: the canvas center
             pattern = hook::pattern("81 FF 00 00 00 80 5F 56 75 0A E8 ? ? ? ? 83 C4 04 5E C3 E8 ? ? ? ? 83 C4 04 5E C3"); //4B8D97
-            Hud::queue = injector::MakeCALL(pattern.get_first(20), Hud::Queue).get(); // every queued 2D sprite
+            Sprites::queue = injector::MakeCALL(pattern.get_first(20), Sprites::Queue).get(); // every queued 2D sprite
             pattern = hook::pattern("39 2D ? ? ? ? 74 0A E8 ? ? ? ? A1 ? ? ? ? 8B 0D ? ? ? ? 8B 15"); //402AA9
-            Hud::updateSubtitleBox = injector::MakeCALL(pattern.get_first(8), Hud::UpdateSubtitleBox).get(); // dialog box
+            Sprites::updateSubtitleBox = injector::MakeCALL(pattern.get_first(8), Sprites::UpdateSubtitleBox).get(); // dialog box
             pattern = hook::pattern("BB 05 00 00 00 3B C7 66 89 1D ? ? ? ? 74 09"); //49FD75
-            injector::WriteMemory(pattern.get_first(10), &Hud::narrow, true); // the HUD function's store of 5 to a widget timer that nothing reads: mov [timer], bx
+            injector::WriteMemory(pattern.get_first(10), &Sprites::narrow, true); // the HUD function's store of 5 to a widget timer that nothing reads: mov [timer], bx
             pattern = hook::pattern("E8 ? ? ? ? E8 ? ? ? ? E8 ? ? ? ? E8 ? ? ? ? 6A 01 E8 ? ? ? ? 83 C4 04 5F 5E C3"); //49E307
-            injector::MakeCALL(pattern.get_first(15), Hud::End); // no-op call before RenderGame, which queues the full-width sprites
+            injector::MakeCALL(pattern.get_first(15), Sprites::EndNarrow); // no-op call before RenderGame, which queues the full-width sprites
             pattern = hook::pattern("E8 ? ? ? ? E8 ? ? ? ? E8 ? ? ? ? 6A 01 E8 ? ? ? ? 83 C4 08 E8 ? ? ? ? 5F 5E 5D 5B 83 C4 20 C3"); //49E5E6
-            injector::MakeCALL(pattern.get_first(10), Hud::End); // the same call in paused frames
+            injector::MakeCALL(pattern.get_first(10), Sprites::EndNarrow); // the same call in paused frames
             pattern = hook::pattern("66 83 3D ? ? ? ? 00 56 8B 74 24 08 0F 85 9D 00 00 00"); //49FC60
-            Hud::slideWidget = pattern.get_first(13);
-            injector::MakeJMP(pattern.get_first(8), Hud::SetWidgetOrigin); // replaces push esi; mov esi, [esp+8]
+            Sprites::slideWidget = pattern.get_first(13);
+            injector::MakeJMP(pattern.get_first(8), Sprites::SetWidgetOrigin); // replaces push esi; mov esi, [esp+8]
+            pattern = hook::pattern("C7 05 ? ? ? ? 10 00 00 00 C7 05 ? ? ? ? 38 00 00 00"); //453CF9
+            Sprites::levelFile = *pattern.get_first<int32_t*>(2); // mov [level file], 16 before the level select
+            pattern = hook::pattern("6A 01 E8 ? ? ? ? 8B 7C 24 14 83 C4 04 33 F6 85 FF"); //4394CA
+            Sprites::renderLevelSelect = injector::MakeCALL(pattern.get_first(2), Sprites::RenderLevelSelect).get(); // the level select's call of RenderGame
+            pattern = hook::pattern("68 C0 01 00 00 E8 ? ? ? ? 83 C4 10 E8 ? ? ? ? E8 ? ? ? ? 85 DB"); //439774
+            Sprites::drawFrame = injector::MakeCALL(pattern.get_first(13), Sprites::DrawFrame).get(); // the level select's frame
+            injector::MakeCALL(pattern.get_first(18), Sprites::EndFrame); // no-op call behind it
         }
 
         if (!originalActivationRange || cameraAspect == 0.75f) return;
