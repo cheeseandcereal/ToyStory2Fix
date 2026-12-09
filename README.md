@@ -4,7 +4,7 @@ Toy Story 2 Fix is a program that fixes and enhances Toy Story 2 for the PC. Fea
 
 * Fixes the "Unable to Enumerate Device" error.
 * Fixes various framerate issues, reduce lag frames, and reduce input latency.
-* Bypasses registry lookups, allowing for a true "portable" mode.
+* Fixes some memory leaks present in the original game.
 * Reworked windows, allowing either borderless fullscreen or windowed mode natively.
 * Automatic resolution selection (or manual in the config), skipping pre-game resolution picker.
 * Allows the game to be played in widescreen, fixing stretching of the 3D game and some other elements.

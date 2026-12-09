@@ -5,6 +5,7 @@
 #include <cstring>
 #include <mmsystem.h>
 #include <string>
+#include <unknwn.h>
 
 uint32_t* Game::speedMultiplier;
 
@@ -80,6 +81,55 @@ DWORD WINAPI Init(LPVOID bDelay)
             void operator()(injector::reg_pack& regs) { *averageTime = regs.eax ? regs.eax : 1; }
         };
         injector::MakeInline<StoreBenchmarkAverage>(pattern.get_first(7));
+    }
+
+    /* Fix some of the game's memory leaks on that occur during level loading */
+    // Each sound effect's file is copied into a sound buffer and its format and sample blocks are never freed, so free them when the next one loads.
+    pattern = hook::pattern("68 ? ? ? ? 68 ? ? ? ? 68 ? ? ? ? 8D 4C 24 30 68 ? ? ? ? 51 E8"); //47E689
+    if (pattern.size() == 1) {
+        static MMRESULT (__cdecl* loadWave)(char*, int*, int*, HGLOBAL*, HGLOBAL*);
+        loadWave = injector::MakeCALL(pattern.get_first(25), +[](char* file, int* size, int* unused, HGLOBAL* format, HGLOBAL* samples) {
+            static HGLOBAL loaded[2]; // the previous sound's blocks
+            if (loaded[0]) GlobalFree(loaded[0]);
+            if (loaded[1]) GlobalFree(loaded[1]);
+            const MMRESULT result = loadWave(file, size, unused, format, samples);
+            loaded[0] = *format;
+            loaded[1] = *samples;
+            return result;
+        }).get();
+    }
+
+    // The level select loads its sounds over the first common ones and leaves their buffers allocated, so release a sound's six buffers before it loads.
+    pattern = hook::pattern("8D 5C 6D 00 52 C1 E3 03 8D BB ? ? ? ? 57 50 E8"); //47E6BD
+    if (pattern.size() == 1) {
+        static auto flagOffset = *pattern.get_first<int32_t>(0x72) - *pattern.get_first<int32_t>(10); // from a sound's buffer pointers to their loaded flags
+        static int (__cdecl* createBuffer)(void*, IUnknown**, int);
+        createBuffer = injector::MakeCALL(pattern.get_first(16), +[](void* directSound, IUnknown** buffers, int size) {
+            const auto loaded = reinterpret_cast<int32_t*>(reinterpret_cast<char*>(buffers) + flagOffset);
+            for (int i = 0; i < 6; ++i) {
+                if (!buffers[i]) continue;
+                buffers[i]->Release();
+                buffers[i] = nullptr;
+                loaded[i] = 0;
+            }
+            return createBuffer(directSound, buffers, size);
+        }).get();
+    }
+
+    // Each scene load leaks the renderer's vertex buffers and scratch blocks, so call its unused release function during cleanup. Later regional releases already fixed this, so this doesn't do anything on those.
+    pattern = hook::pattern("83 C4 04 3B C6 75 E5 E8 ? ? ? ? E8 ? ? ? ? E8 ? ? ? ? 89 35 ? ? ? ? 5E C3"); //4B3833
+    auto releaseResources = hook::pattern("56 57 BE ? ? ? ? 33 FF 8D 46 F8 50 E8 ? ? ? ? 8B 06 83 C4 04 3B C7 74 09 50 E8"); //4B9A70
+    if (pattern.size() == 1 && releaseResources.size() == 1)
+        injector::MakeCALL(pattern.get_first(7), releaseResources.get_first(0));
+
+    // A destroyed primitive's header array is never freed, so free it alongside its vertices. Later regional releases already fixed this, so this doesn't do anything on those.
+    pattern = hook::pattern("7C E5 5B 8D 7E 14 57 E8 ? ? ? ? 57 E8 ? ? ? ? 56 E8 ? ? ? ? 83 C4 0C 5F 5E C3"); //4B3152
+    if (pattern.size() == 1) {
+        static void (__cdecl* freeVertices)(char*);
+        freeVertices = injector::MakeCALL(pattern.get_first(13), +[](char* vertices) {
+            freeVertices(vertices + 0x10); // the same call frees the header array, whose pointer lies 0x10 bytes after the vertices'
+            freeVertices(vertices);
+        }).get();
     }
 
     CIniReader iniReader("ToyStory2Fix.ini");
