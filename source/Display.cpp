@@ -200,6 +200,8 @@ namespace
             throwError(message, renderWidth, renderHeight, code);
             return result;
         }
+        // Direct3D sets the x87 FPU to single precision when this game creates its device, so we force the same here to ensure consistency regardless of DDraw implement/wrapper.
+        _controlfp(_PC_24, _MCW_PC);
         if (uncapTextureSize && device->hardware) { // the software rasterizer requires 256-pixel rows
             const DWORD hardwareLimit = std::min<DWORD>(device->caps.dwMaxTextureWidth, device->caps.dwMaxTextureHeight);
             auto pattern = hook::pattern("8B 0D ? ? ? ? 3B C1 7C 02 8B C1 8B 74 24 24 33 D2"); //4B0714
