@@ -1,8 +1,10 @@
 # Licenses
 
-Source: <https://github.com/cheeseandcereal/ToyStory2Fix>.
+Source: https://github.com/cheeseandcereal/ToyStory2Fix
 
-This is a modified ToyStory2Fix distribution by cheeseandcereal, based on RibShark's project and AndetSTK's fork. Original copyrights remain with their respective authors.
+Copyright (C) 2026 cheeseandcereal
+
+This is a modified version of ToyStory2Fix, based on RibShark's project and AndetSTK's fork. Original copyrights remain with their respective authors. Like the original, it is licensed under the GNU General Public License (https://www.gnu.org/licenses/gpl-3.0.html), version 3 or any later version, and comes without any warranty.
 
 ## Other licenses
 
@@ -25,30 +27,6 @@ GNU General Public License for more details.
 You should have received a copy of the GNU General Public License
 along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
-### WidescreenFixesPack
-
-MIT License
-
-Copyright (c) 2017 ThirteenAG
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
-
 ### DxWrapper
 
 Copyright (C) 2017 Elisha Riedlinger
@@ -66,8 +44,6 @@ applications, and to alter it and redistribute it freely, subject to the followi
   3. This notice may not be removed or altered from any source distribution.
 
 ### SDL
-
-`SDL3.dll` is the unmodified official build of SDL.
 
 Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
 
@@ -89,4 +65,8 @@ freely, subject to the following restrictions:
 
 ### Button icons
 
-The controller button icons in `source/ButtonIcons.h` are taken from "16px Control Prompts" by Chequered Ink, <https://chequered.ink/16px-control-prompts/>, released into the public domain under [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/).
+The controller button icons in `source/ButtonIcons.h` are taken from "16px Control Prompts" by Chequered Ink, https://chequered.ink/16px-control-prompts/, released into the public domain under [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/).
+
+### Hooking.Patterns, IniReader and injector
+
+This program uses the libraries Hooking.Patterns (https://github.com/ThirteenAG/Hooking.Patterns/tree/460a47bc813085b66c79768531caab1ed5ea96fc, MIT License), IniReader (https://github.com/ThirteenAG/IniReader/tree/e917a99e79bfe35896482ae7c69917933d11029a, zlib License) and injector (https://github.com/thelink2012/injector/tree/07e6a5430885146575b075c689c26ce2bac1951a, zlib License), which are in `external/` at the linked commits, each with its license file.

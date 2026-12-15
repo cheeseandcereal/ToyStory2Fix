@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Cross-build data/scripts/ToyStory2Fix.asi with clang-cl and lld-link, then package build/ToyStory2Fix.zip.
+"""Build data/scripts/ToyStory2Fix.asi with clang-cl and lld-link, then package build/ToyStory2Fix.zip.
 
-Usage: build-linux.py SDK
+Usage: build.py SDK
 SDK is an unpacked MSVC/Windows SDK laid out as crt/{include,lib/x86} and sdk/{include/{ucrt,shared,um},lib/{ucrt,um}/x86}.
 """
 
@@ -12,8 +12,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 SOURCES = ["source/dllmain.cpp", "source/GameplayFixes.cpp", "source/Display.cpp",
-           "source/Movement.cpp", "source/Controller.cpp", "includes/stdafx.cpp", "external/hooking/Hooking.Patterns.cpp"]
-INCLUDES = ["includes", "external/hooking", "external/injector/include", "external/inireader", "external/SDL3/include"]
+           "source/Movement.cpp", "source/Controller.cpp", "external/hooking/Hooking.Patterns.cpp"]
+INCLUDES = ["external/hooking", "external/injector/include", "external/inireader", "external/SDL3/include"]
 LIBRARIES = ["kernel32", "user32", "gdi32", "shell32", "ole32", "winmm", "delayimp"]
 PACKAGE = ["dsound.dll", "dsound.ini", "SDL3.dll", "scripts/ToyStory2Fix.asi", "scripts/ToyStory2Fix.ini"]
 
@@ -27,18 +27,18 @@ def main():
     if len(sys.argv) != 2:
         sys.exit(__doc__)
     sdk = Path(sys.argv[1]).resolve()
-    build = ROOT / "build/linux"
+    build = ROOT / "build/obj"
     build.mkdir(parents=True, exist_ok=True)
 
-    compiler = ["clang-cl", "--target=i686-pc-windows-msvc", "/nologo", "/X", "/std:c++17", "/EHsc", "/MT", "/O2",
-                "/DWIN32", "/D_WINDOWS", "/D_MBCS", "/DNDEBUG", "-Wno-c++11-narrowing"]
+    compiler = ["clang-cl", "--target=i686-pc-windows-msvc", "/nologo", "/X", "/std:c++17", "/Zc:char8_t", "/EHsc", "/MT", "/O2",
+                "/DWIN32", "/D_WINDOWS", "/D_MBCS", "/DNDEBUG", "-Wno-c++11-narrowing"]  # /Zc:char8_t: IniReader.h uses std::u8string
     compiler += [f"/I{ROOT / path}" for path in INCLUDES]
     for path in ["crt/include", "sdk/include/ucrt", "sdk/include/shared", "sdk/include/um"]:
-        compiler += ["/imsvc", str(sdk / path)]
+        compiler += ["/imsvc", sdk / path]
     objects = []
     for source in SOURCES:
         obj = build / (Path(source).stem + ".obj")
-        run(compiler + ["/c", ROOT / source, f"/Fo{obj}"])
+        run(compiler + ["/c", f"/Fo{obj}", "--", ROOT / source])
         objects.append(obj)
 
     output = ROOT / "data/scripts/ToyStory2Fix.asi"

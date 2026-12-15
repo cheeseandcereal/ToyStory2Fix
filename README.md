@@ -53,10 +53,10 @@ toy2.exe --fullscreen -w 640 -h 480
 
 ## Building
 
-The fix is built on Linux. It requires `clang-cl`, `lld-link` and an unpacked MSVC/Windows SDK (for example from [xwin](https://github.com/Jake-Shadle/xwin)) laid out as `crt/{include,lib/x86}` and `sdk/{include/{ucrt,shared,um},lib/{ucrt,um}/x86}`:
+The fix is built with `clang-cl`, `lld-link` and an unpacked MSVC/Windows SDK (for example from [xwin](https://github.com/Jake-Shadle/xwin)) laid out as `crt/{include,lib/x86}` and `sdk/{include/{ucrt,shared,um},lib/{ucrt,um}/x86}`:
 
 ```bash
-python3 build-linux.py /path/to/sdk
+python3 build.py /path/to/sdk
 ```
 
 This writes `data/scripts/ToyStory2Fix.asi` and packages `build/ToyStory2Fix.zip`.

@@ -1,4 +1,3 @@
-#include "stdafx.h"
 #include "Features.h"
 #include "Game.h"
 #include <algorithm>

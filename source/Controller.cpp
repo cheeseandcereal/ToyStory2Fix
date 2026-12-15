@@ -1,4 +1,3 @@
-#include "stdafx.h"
 #include "Features.h"
 #include "Game.h"
 #define DIRECTINPUT_VERSION 0x0500

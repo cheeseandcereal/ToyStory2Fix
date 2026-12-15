@@ -1,4 +1,3 @@
-#include "stdafx.h"
 #include "Features.h"
 #include "Game.h"
 #include <algorithm>
@@ -59,19 +58,10 @@ namespace
     }
 }
 
-DWORD WINAPI Init(LPVOID bDelay)
+static void Init()
 {
-    /* INITIALISE */
     auto pattern = hook::pattern("03 D1 2B D7 85 D2 7E 09 52 E8 ? ? ? ?"); //4909B5
-
-    if (pattern.count_hint(1).empty() && !bDelay)
-    {
-        CreateThread(0, 0, (LPTHREAD_START_ROUTINE)&Init, (LPVOID)true, 0, NULL);
-        return 0;
-    }
-
-    if (bDelay)
-        while (pattern.clear().count_hint(1).empty()) { Sleep(0); };
+    if (pattern.empty()) return; // no game code found: patch nothing
 
     // The startup CPU benchmark divides can divide by zero on modern fast CPUs, so we patch it to avoid that.
     pattern = hook::pattern("B9 0A 00 00 00 F7 F9 A3 ? ? ? ? B8 C0 DA 00 00 99 F7 3D"); //47F053
@@ -222,7 +212,7 @@ DWORD WINAPI Init(LPVOID bDelay)
     }
 
     /* Start the game with the chosen music and sfx volume */
-    int startupVolume = iniReader.ReadInteger(INI_KEY, "StartupVolume", -1);
+    int startupVolume = ReadInteger(iniReader, "StartupVolume", -1);
     if (startupVolume >= 0 && startupVolume <= 10) { // the range of the game's volume sliders
         pattern = hook::pattern("6A 08 6A 08 66 89 ? ? ? ? ? 89 ? ? ? ? ? 66 89 ? ? ? ? ? 66 89 ? ? ? ? ? 66 C7 05 ? ? ? ? 17 00 C6 05 ? ? ? ? C0 C6 05 ? ? ? ? 08 C6 05 ? ? ? ? 08 E8"); //49D94B
         for (int immediate : {1, 3, 0x35, 0x3C}) // push 8; push 8 (the sfx and music volume to apply); mov [music slider], 8; mov [sfx slider], 8
@@ -234,16 +224,12 @@ DWORD WINAPI Init(LPVOID bDelay)
         pattern = hook::pattern("8D 94 24 8C 00 00 00 52 E8 ? ? ? ? 57 56 E8"); //44126C
         injector::MakeNOP(pattern.get_first(8), 5); // keep the argument push for the caller's shared cleanup
     }
-
-    return 0;
 }
 
 
-BOOL APIENTRY DllMain(HMODULE /*hModule*/, DWORD reason, LPVOID /*lpReserved*/)
+BOOL APIENTRY DllMain(HMODULE, DWORD reason, LPVOID)
 {
     if (reason == DLL_PROCESS_ATTACH)
-    {
-        Init(NULL);
-    }
+        Init();
     return TRUE;
 }

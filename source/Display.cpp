@@ -1,4 +1,3 @@
-#include "stdafx.h"
 #include "Features.h"
 #include "Game.h"
 #include <algorithm>
@@ -426,8 +425,8 @@ void Display::Install(CIniReader& iniReader)
     originalActivationRange = iniReader.ReadBoolean(INI_KEY, "OriginalActivationRange", true);
     uncapTextureSize = iniReader.ReadBoolean(INI_KEY, "UncapTextureSize", false);
     fullscreen = iniReader.ReadBoolean(INI_KEY, "Fullscreen", true);
-    width = iniReader.ReadInteger(INI_KEY, "ResolutionWidth", 0); // "auto" reads as 0
-    height = iniReader.ReadInteger(INI_KEY, "ResolutionHeight", 0);
+    width = ReadInteger(iniReader, "ResolutionWidth", 0); // "auto" reads as 0
+    height = ReadInteger(iniReader, "ResolutionHeight", 0);
     int argc;
     LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc); // --fullscreen, --windowed, -w N, -h N override the INI
     for (int i = 1; i < argc; i++) {

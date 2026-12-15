@@ -2,7 +2,9 @@
 #define INIREADER_H
 #include "ini_parser.hpp"
 #include <string>
+#include <string_view>
 #include <Windows.h>
+#include <filesystem>
 
 /*
 *  String comparision functions, with case sensitive option
@@ -80,7 +82,167 @@ inline bool ends_with(const char* str, const char* prefix, bool case_sensitive)
 class CIniReader
 {
 private:
-    std::string m_szFileName;
+    std::filesystem::path m_szFileName;
+
+    // writes a key into the ini without losing other data around it
+    // only writes the first found instance
+    inline bool WriteIniString(std::string_view szSection, std::string_view szKey, std::string_view szValue, bool bKeepInlineData = false)
+    {
+        if (!std::filesystem::exists(m_szFileName))
+        {
+            std::ofstream inifile;
+            inifile.open(m_szFileName);
+            if (!inifile.is_open())
+                return false;
+            inifile.close();
+        }
+
+        std::ifstream ifile;
+        ifile.open(m_szFileName, std::ios::binary);
+
+        if (!ifile.is_open())
+            return false;
+
+        // read entire ini to buffer which will be used as a reference
+        std::stringstream iniStream;
+        iniStream << ifile.rdbuf();
+        ifile.close();
+
+        // write back the ini to the file with modified contents
+        std::ofstream ofile;
+        ofile.open(m_szFileName, std::ios::binary);
+        if (!ofile.is_open())
+            return false;
+
+        std::string line;
+        std::string write_line;
+        bool bFirst = true;
+        bool bInSection = false;
+        bool bEnteredSectionOnce = false;
+        bool bWrittenOnce = false;
+        while (std::getline(iniStream, line))
+        {
+            if (line.empty())
+                continue;
+
+            // trim any newline chars
+            line.erase(std::find_if(line.rbegin(), line.rend(), std::not_fn(std::function<int(int)>(::isspace))).base(), line.end());
+            
+            write_line = line;
+            if (!bWrittenOnce)
+            {
+                if (!line.empty() && line.front() == '[' && line.back() == ']')
+                {
+                    bFirst = false;
+                    if (line.find(szSection) != std::string::npos)
+                    {
+                        bInSection = true;
+                        bEnteredSectionOnce = true;
+                    }
+                    else
+                        bInSection = false;
+                }
+
+                if (bInSection)
+                {
+                    if (line.find(szKey) != std::string::npos)
+                    {
+                        size_t pos;
+                        std::string clean_line = line;
+
+                        // Find comment and remove anything after it from the line
+                        if ((pos = clean_line.find_first_of(';')) != clean_line.npos)
+                            clean_line.erase(pos);
+
+                        if ((pos = clean_line.rfind("//")) != clean_line.npos)
+                            clean_line.erase(pos);
+
+                        clean_line.erase(std::find_if(clean_line.rbegin(), clean_line.rend(), std::not_fn(std::function<int(int)>(::isspace))).base(), clean_line.end());
+
+                        write_line = clean_line.substr(clean_line.find(szKey), clean_line.rfind('='));
+                        write_line += "=";
+                        write_line += szValue;
+
+                        if (bKeepInlineData)
+                        {
+                            bool bAddSpace = false;
+                            std::string comment = line.substr(line.find('=') + 1);
+                            // after the equals sign we may have a space, so check for that and trim it
+                            comment.erase(comment.begin(), std::find_if(comment.begin(), comment.end(), std::not_fn(std::function<int(int)>(::isspace))));
+                            // check if there even is a comment
+                            if ((comment.find(';') != std::string::npos) || (comment.find("//") != std::string::npos))
+                            {
+                                // search for the first instance of a space and move it there
+                                pos = 0;
+                                for (char i : comment)
+                                {
+                                    if (isspace(i))
+                                        break;
+                                    pos++;
+                                }
+                                if (pos)
+                                {
+                                    // move back if we overshoot
+                                    size_t backpos = 0;
+                                    if ((backpos = comment.rfind(';', pos)) != std::string::npos)
+                                    {
+                                        pos = backpos;
+                                        bAddSpace = true;
+                                    }
+                                    else if ((backpos = comment.rfind("//", pos)) != std::string::npos)
+                                    {
+                                        pos = backpos;
+                                        bAddSpace = true;
+                                    }
+
+                                    comment = comment.substr(pos);
+                                }
+                                else if (comment.find(';') != std::string::npos)
+                                {
+                                    comment = comment.substr(comment.find(';'));
+                                    bAddSpace = true;
+                                }
+                                else if (comment.find("//") != std::string::npos)
+                                {
+                                    comment = comment.substr(comment.find("//"));
+                                    bAddSpace = true;
+                                }
+
+                                if (bAddSpace)
+                                    write_line += ' ';
+                                write_line += comment;
+                            }
+                        }
+
+                        bWrittenOnce = true;
+                    }
+                }
+                else if (bEnteredSectionOnce)
+                {
+                    ofile << szKey << "=" << szValue << "\r\n";
+                    bWrittenOnce = true;
+                }
+            }
+
+            ofile << write_line << "\r\n";
+            ofile.flush();
+        }
+
+        if (!bWrittenOnce)
+        {
+            if (!bEnteredSectionOnce)
+            {
+                if (!bFirst)
+                    ofile << "\r\n";
+                ofile << '[' << szSection << ']' << "\r\n";
+            }
+            ofile << szKey << "=" << szValue << "\r\n";
+        }
+
+        ofile.close();
+
+        return true;
+    }
 
 public:
     linb::ini data;
@@ -90,14 +252,9 @@ public:
         SetIniPath("");
     }
 
-    CIniReader(char* szFileName)
+    CIniReader(std::filesystem::path szFileName)
     {
         SetIniPath(szFileName);
-    }
-
-    CIniReader(const char* szFileName)
-    {
-        SetIniPath((char*)szFileName);
     }
 
     CIniReader(std::stringstream& ini_mem)
@@ -112,9 +269,9 @@ public:
 
         for (auto& section : data)
         {
-            for (auto& key : data[section.first])
+            for (auto& key : data.at(section.first))
             {
-                if (key.second != ir.data[section.first][key.first])
+                if (key.second != ir.data.at(section.first)[key.first])
                     return false;
             }
         }
@@ -135,7 +292,7 @@ public:
         {
             if (ir.data.find(section.first) == ir.data.end())
                 return false;
-            
+
             if (section.second.size() != ir.data.find(section.first)->second.size())
                 return false;
 
@@ -150,7 +307,7 @@ public:
         return *this == ir;
     }
 
-    const std::string& GetIniPath()
+    const std::filesystem::path& GetIniPath()
     {
         return m_szFileName;
     }
@@ -160,151 +317,128 @@ public:
         SetIniPath("");
     }
 
-    void SetIniPath(char* szFileName)
+    void SetIniPath(std::filesystem::path szFileName)
     {
-        char buffer[MAX_PATH];
+        //char buffer[MAX_PATH];
+        WCHAR buffer[MAX_PATH];
         HMODULE hm = NULL;
         GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCSTR)&ends_with, &hm);
-        GetModuleFileNameA(hm, buffer, sizeof(buffer));
-        std::string modulePath = buffer;
+        GetModuleFileNameW(hm, buffer, ARRAYSIZE(buffer));
 
-        if (strchr(szFileName, ':') != NULL)
+        std::filesystem::path modulePath(buffer);
+        std::u8string strFileName = szFileName.u8string();
+
+        if (strFileName.find(':') != std::u8string::npos)
         {
             m_szFileName = szFileName;
         }
-        else if (std::string(szFileName).length() == 0)
+        else if (strFileName.length() == 0)
         {
-            m_szFileName = modulePath.substr(0, modulePath.find_last_of('.')) + ".ini";
+            m_szFileName = modulePath.replace_extension(".ini");
         }
         else
         {
-            m_szFileName = modulePath.substr(0, modulePath.rfind('\\') + 1) + szFileName;
+            m_szFileName = modulePath.u8string().substr(0, modulePath.u8string().rfind('\\') + 1) + strFileName.data();
         }
 
         data.load_file(m_szFileName);
     }
 
-    int ReadInteger(char* szSection, char* szKey, int iDefaultValue)
+    int ReadInteger(std::string_view szSection, std::string_view szKey, int iDefaultValue)
     {
-        try {
-            auto str = data.get(szSection, szKey, std::to_string(iDefaultValue));
-            return std::stoi(str, nullptr, starts_with(str.c_str(), "0x", false) ? 16 : 10);
-        }
-        catch (...) {
-            return iDefaultValue;
-        }
+        auto str = data.get(szSection.data(), szKey.data(), std::to_string(iDefaultValue));
+        return std::stoi(str, nullptr, starts_with(str.c_str(), "0x", false) ? 16 : 10);
     }
 
-    float ReadFloat(char* szSection, char* szKey, float fltDefaultValue)
+    float ReadFloat(std::string_view szSection, std::string_view szKey, float fltDefaultValue)
     {
-        try {
-            return (float)atof(data.get(szSection, szKey, std::to_string(fltDefaultValue)).c_str());
-        }
-        catch (...) {
-            return fltDefaultValue;
-        }
+        return (float)atof(data.get(szSection.data(), szKey.data(), std::to_string(fltDefaultValue)).c_str());
     }
 
-    bool ReadBoolean(char* szSection, char* szKey, bool bolDefaultValue)
+    bool ReadBoolean(std::string_view szSection, std::string_view szKey, bool bolDefaultValue)
     {
-        try {
-            auto& config = data[szSection];
-            if (config.count(szKey))
-            {
-                if (config[szKey].size() == 1) return config[szKey].front() != '0';
-                return !!compare(config[szKey], "false", false);
-            }
-        }
-        catch (...) {
-            return bolDefaultValue;
+        auto val = data.get(szSection.data(), szKey.data(), "");
+        if (!val.empty())
+        {
+            if (val.size() == 1)
+                return val.front() != '0';
+            else
+                return compare(val, "false", false);
         }
         return bolDefaultValue;
     }
 
-    char* ReadString(char* szSection, char* szKey, const char* szDefaultValue)
+    std::string ReadString(std::string_view szSection, std::string_view szKey, std::string_view szDefaultValue)
     {
-        char* szResult = new char[255];
-        try {
-            auto& config = data[szSection];
-            if (config.count(szKey))
-            {
-                if (config[szKey].at(0) == '\"' || config[szKey].at(0) == '\'')
-                    config[szKey].erase(0, 1);
+        auto s = data.get(szSection.data(), szKey.data(), szDefaultValue.data());
 
-                if (config[szKey].at(config[szKey].size() - 1) == '\"' || config[szKey].at(config[szKey].size() - 1) == '\'')
-                    config[szKey].erase(config[szKey].size() - 1);
+        if (!s.empty())
+        {
+            if (s.at(0) == '\"' || s.at(0) == '\'')
+                s.erase(0, 1);
 
-                strcpy(szResult, config[szKey].c_str());
-                return szResult;
-            }
+            if (s.at(s.size() - 1) == '\"' || s.at(s.size() - 1) == '\'')
+                s.erase(s.size() - 1);
         }
-        catch (...) { }
-        strcpy(szResult, szDefaultValue);
-        return szResult;
+
+        return s;
     }
 
-    std::string ReadString(char* szSection, char* szKey, std::string szDefaultValue)
-    {
-        char* str = ReadString(szSection, szKey, szDefaultValue.c_str());
-        std::string* szResult = new std::string(str);
-        return *szResult;
-    }
-
-    void WriteInteger(char* szSection, char* szKey, int iValue, bool useparser = false)
+    void WriteInteger(std::string_view szSection, std::string_view szKey, int iValue, bool useparser = false)
     {
         if (useparser)
         {
-            data.set(szSection, szKey, std::to_string(iValue));
+            data.set(szSection.data(), szKey.data(), std::to_string(iValue));
             data.write_file(m_szFileName);
         }
         else
         {
             char szValue[255];
             _snprintf_s(szValue, 255, "%s%d", " ", iValue);
-            WritePrivateProfileStringA(szSection, szKey, szValue, m_szFileName.c_str());
+            WriteIniString(szSection, szKey, szValue, true);
         }
     }
 
-    void WriteFloat(char* szSection, char* szKey, float fltValue, bool useparser = false)
+    void WriteFloat(std::string_view szSection, std::string_view szKey, float fltValue, bool useparser = false)
     {
         if (useparser)
         {
-            data.set(szSection, szKey, std::to_string(fltValue));
+            data.set(szSection.data(), szKey.data(), std::to_string(fltValue));
             data.write_file(m_szFileName);
         }
         else
         {
             char szValue[255];
             _snprintf_s(szValue, 255, "%s%f", " ", fltValue);
-            WritePrivateProfileStringA(szSection, szKey, szValue, m_szFileName.c_str());
+            WriteIniString(szSection, szKey, szValue, true);
         }
     }
 
-    void WriteBoolean(char* szSection, char* szKey, bool bolValue, bool useparser = false)
+    void WriteBoolean(std::string_view szSection, std::string_view szKey, bool bolValue, bool useparser = false)
     {
         if (useparser)
         {
-            data.set(szSection, szKey, std::to_string(bolValue));
+            data.set(szSection.data(), szKey.data(), std::to_string(bolValue));
             data.write_file(m_szFileName);
         }
         else
         {
             char szValue[255];
             _snprintf_s(szValue, 255, "%s%s", " ", bolValue ? "True" : "False");
-            WritePrivateProfileStringA(szSection, szKey, szValue, m_szFileName.c_str());
+            WriteIniString(szSection, szKey, szValue, true);
         }
     }
 
-    void WriteString(char* szSection, char* szKey, char* szValue, bool useparser = false)
+    void WriteString(std::string_view szSection, std::string_view szKey, std::string_view szValue, bool useparser = false)
     {
         if (useparser)
         {
-            data.set(szSection, szKey, szValue);
+            data.set(szSection.data(), szKey.data(), szValue.data());
             data.write_file(m_szFileName);
         }
         else
         {
-            WritePrivateProfileStringA(szSection, szKey, szValue, m_szFileName.c_str());
+            WriteIniString(szSection, szKey, szValue);
         }
     }
 };

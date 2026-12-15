@@ -1,4 +1,3 @@
-#include "stdafx.h"
 #include "Features.h"
 #include "Game.h"
 #include <cstring>
@@ -162,7 +161,7 @@ void GameplayFixes::Install(CIniReader& iniReader, bool enemyCoinFix)
     // Run's pause check ends immediately before the call to MainLoop.
     auto pauseCheck = hook::pattern("66 39 ? ? ? ? ? 75 07"); //49DC6B
     // MainLoop loads DX and compares the demo mode in ESI with 2. The saved registers vary by release.
-    auto mainLoop = hook::pattern("66 8B 15 ? ? ? ? 5? ? ? ? ? ? ? ? 83 FE 02"); //49DFE0
+    auto mainLoop = hook::pattern("66 8B 15 ? ? ? ? ? ? ? ? ? ? ? ? 83 FE 02"); //49DFE0
     if (pauseCheck.size() == 1 && mainLoop.size() == 1) {
         auto call = pauseCheck.get_first<uint8_t>(9);
         Slide::mainLoopOffset = injector::GetRelativeOffset(mainLoop.get_first(), call + 5);
