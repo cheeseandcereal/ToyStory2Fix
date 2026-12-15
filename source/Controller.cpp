@@ -25,6 +25,14 @@ namespace
     DIJOYSTATE* state;
     HANDLE request, sampled; // events: the game asks for a sample, the SDL thread has stored one
     Input sample, pad; // the SDL thread's sample and the game's copy of it
+    uint8_t vibration, rumble; // the frame's vibration and the SDL thread's copy of it: bit 0 the small motor, bits 1-7 the large motor's strength
+    int32_t* vibrationTicks;
+    uint8_t* options; // the save's options: bit 0x80 is the vibration
+    uint8_t* startOptions; // the value that the game gives them at its start
+    const uint32_t* itemY; // rows of the options menu's fourth and fifth item
+    int testTicks; // of the vibration screen's test
+    void (__cdecl* drawText)(int y, const char* text, int style);
+    void (__cdecl* drawTile)(int x, int y, int sheet, int tile);
     int (__cdecl* capture)();
     void (__cdecl* add)(int key, uint32_t actions);
     const char* (__cdecl* bindingName)(int key);
@@ -71,9 +79,10 @@ namespace
         SDL_SetHintWithPriority(SDL_HINT_JOYSTICK_ENHANCED_REPORTS, "auto", SDL_HINT_OVERRIDE);
         SDL_SetHintWithPriority(SDL_HINT_NO_SIGNAL_HANDLERS, "1", SDL_HINT_OVERRIDE); // SDL otherwise takes over Ctrl+C in a process with a console
         if (!SDL_Init(SDL_INIT_GAMEPAD)) return 0;
-        SDL_JoystickID used = 0; // the gamepad a button was pressed on last
+        SDL_JoystickID used = 0, touched = 0; // the gamepad a button was pressed on last: used for the icons, touched for the vibration
         for (;;) {
-            WaitForSingleObject(request, INFINITE);
+            // While the game asks for no sample, SDL still has to end a vibration whose time is up
+            while (WaitForSingleObject(request, 100) == WAIT_TIMEOUT) SDL_UpdateGamepads();
             SDL_Event event;
             while (SDL_PollEvent(&event)) { // also updates the gamepads' state
                 if (event.type == SDL_EVENT_JOYSTICK_ADDED) {
@@ -86,7 +95,7 @@ namespace
                 else if (event.type == SDL_EVENT_GAMEPAD_REMOVED)
                     SDL_CloseGamepad(SDL_GetGamepadFromID(event.gdevice.which));
                 else if (event.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN)
-                    used = event.gbutton.which;
+                    used = touched = event.gbutton.which;
             }
             Input next = {};
             SDL_JoystickID* ids = SDL_GetGamepads(nullptr);
@@ -111,6 +120,12 @@ namespace
                         const unsigned face = SDL_GetGamepadButtonLabel(gamepad, buttons[b].button);
                         next.faces[b] = face < sizeof(faceIcons[0]) ? faceIcons[type == SDL_GAMEPAD_TYPE_XBOX360 || type == SDL_GAMEPAD_TYPE_XBOXONE][face] : -1;
                     }
+                }
+                if (ids[i] == touched) {
+                    // Wine ends a vibration after a second unless a strength changes, so both alternate between two near values
+                    const int refresh = GetTickCount() / 500 % 2;
+                    // Vibration strength tuned by hand so it's not excessive (tested on xbox, steam, switch): large motor up to 13% [33/258], small motor 70% when on.
+                    SDL_RumbleGamepad(gamepad, (rumble & 0xFE) * (33 - refresh), (rumble & 1) * (0xFFFF * 70 / 100 - refresh), 100); // each sample renews the 100 ms
                 }
                 for (const auto& item : buttons)
                     if (SDL_GetGamepadButton(gamepad, item.button)) next.pressed |= 1ull << item.input;
@@ -158,6 +173,8 @@ namespace
         if (!LoadLibraryA("SDL3.dll"))
             Game::getErrorHandler("ToyStory2Fix/source/Controller.cpp", __LINE__)("SDL3.dll from ToyStory2Fix is missing.\r\n\r\nCopy it from the ToyStory2Fix ZIP file into the game folder, next to toy2.exe.");
         CreateThread(nullptr, 0, SdlThread, nullptr, 0, nullptr);
+        // The game's store of 0xC0 at its start would overwrite any vibration bit read from Toy200.sav
+        if (startOptions) injector::WriteMemory<uint8_t>(startOptions, 0x40 | (*options & 0x80), true);
         // A table without the mark, NoInput for no action, is not from this fix: its stock buttons are the game's
         const bool replaceStock = !Find(0, true);
         if (replaceStock) add(NoInput, 0);
@@ -175,10 +192,47 @@ namespace
         return bound;
     }
 
+    // Runs in each frame of play while the save's vibration bit is set: ecx is the frame's vibration before the large motor's rest
+    void __fastcall Vibration(uint32_t value)
+    {
+        *vibrationTicks = value ? *vibrationTicks + *Game::speedMultiplier : 0;
+        if (*vibrationTicks > 360) *vibrationTicks = 300;
+        vibration = *vibrationTicks > 329 ? value & 1 : value; // as on the PlayStation, the large motor rests for half of each second after 5.5 seconds
+    }
+
+    // Wraps the options menu's draw of its fourth item's name: adds the vibration item in the fifth row
+    void __cdecl DrawItemNames(int y, const char* name, int style)
+    {
+        testTicks = 0; // the item is closed: its test starts anew when it opens
+        drawText(itemY[1] + 14, "vibration", style);
+        drawText(y, name, style); // last, so the compiler emits a jump: the game's draw runs at its original stack depth
+    }
+
+    // The PlayStation game's vibration screen, with the pictures that the game keeps. The options menu calls it for an open item, with its cursor's row times 256
+    uint32_t __stdcall VibrationScreen(uint32_t cursor)
+    {
+        if (cursor == itemY[1] << 8) { // the fifth item is the open one
+            if (*actions & Right) *options |= 0x80; // the menu's Cancel puts the options back
+            if (*actions & Left) *options &= ~0x80;
+            const bool on = *options & 0x80;
+            const int picture = GetTickCount() / 33; // 30 a second
+            drawText(50, "vibration", 0);
+            if (on) drawTile(122, 79, 61, picture % 6); // Buzz shakes
+            else drawTile(126, 79, picture % 12 < 6 ? 59 : 60, picture % 6); // Buzz stands
+            if (picture % 20 < 10) drawTile(on ? 50 : 239, 158, 56, on ? 3 : 2); // the arrow to the other state blinks
+            // The PlayStation's test: 10 seconds of the large motor at 100, with the small motor in every other tenth of a second
+            testTicks = on ? testTicks + *Game::speedMultiplier : 0;
+            if (on && testTicks <= 600) vibration = picture % 6 < 3 ? 101 : 100;
+        }
+        return itemY[0] << 8; // what the replaced instructions left in eax
+    }
+
     // Replaces the game's joystick read. False makes the game skip its joystick code
     bool __cdecl ReadGamepads()
     {
         static bool busy; // SDL has not finished the last sample: it can take long while it scans for devices
+        if (!busy) rumble = vibration; // SDL reads rumble only between request and sampled
+        vibration = 0; // a frame that stores none has none, as in the pause menu
         if (!busy) SetEvent(request);
         busy = WaitForSingleObject(sampled, busy ? 0 : 5) == WAIT_TIMEOUT;
         if (!busy) pad = sample; // SDL writes sample only between request and sampled
@@ -420,6 +474,30 @@ void Controller::Install(CIniReader& iniReader, bool specialPauseMenu)
         auto prompt = pattern.get_first<uint8_t>(2) + *pattern.get_first<int8_t>(1);
         injector::WriteMemory(prompt + 1, "press key/button or esc to unbind", true);
         if (prompt[20] == 0x68) injector::WriteMemory(prompt + 29, "", true);
+    }
+
+    /* Controller vibration, which the game still works out each frame and sends nowhere */
+    if (enhanced && iniReader.ReadBoolean(INI_KEY, "ControllerVibration", true)) {
+        pattern = hook::pattern("3B CB 74 22 8B 0D ? ? ? ? 03 C8 81 F9 68 01 00 00 89 0D ? ? ? ? 7E 12 C7 05 ? ? ? ? 2C 01 00 00 EB 06 89 1D"); //4A2B66
+        vibrationTicks = *pattern.get_first<int32_t*>(6);
+        injector::MakeNOP(pattern.get_first(0), 44); // the game's count, which Vibration keeps
+        injector::MakeCALL(pattern.get_first(0), Vibration); // eax, ecx, edx and the flags are free here, and nothing stays on the stack
+
+        // The vibration item of the PlayStation game's options menu, which sets and clears the save's vibration bit
+        pattern = hook::pattern("8B 44 24 1C 83 F8 03 7D"); //437407
+        injector::WriteMemory<uint8_t>(pattern.get_first(6), 4, true); // the last item that Down reaches: 3 -> 4
+        pattern = hook::pattern("6A 00 83 ? 0E 68 ? ? ? ? ? E8 ? ? ? ? 68 00 06 00 00"); //43767C
+        drawText = injector::MakeCALL(pattern.get_first(11), DrawItemNames).get();
+        pattern = hook::pattern("68 EF 00 00 00 E8 ? ? ? ? 83 C4 10 A1 ? ? ? ? C1 E0 08 3B E8 0F 85 ? ? ? ? E8 ? ? ? ? E9"); //437A0C
+        drawTile = injector::GetBranchDestination(pattern.get_first(5)).get();
+        itemY = *pattern.get_first<uint32_t*>(14);
+        injector::MakeNOP(pattern.get_first(13), 8); // mov eax,[the fourth item's row]; shl eax,8
+        injector::WriteMemory<uint8_t>(pattern.get_first(13), 0x55, true); // push ebp: the cursor's row times 256
+        injector::MakeCALL(pattern.get_first(14), VibrationScreen); // ecx, edx and the flags are free here
+        pattern = hook::pattern("C6 05 ? ? ? ? C0 C6 05 ? ? ? ? ? C6 05 ? ? ? ? ? E8"); //49D973
+        options = *pattern.get_first<uint8_t*>(2);
+        startOptions = pattern.get_first<uint8_t>(6);
+        *options = 0x80; // the bit of a game folder without Toy200.sav
     }
 
     if (specialPauseMenu) {
