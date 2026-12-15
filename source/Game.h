@@ -9,5 +9,7 @@ namespace Game
     extern const int16_t* transition;
     extern const int16_t* transitionTimer;
     extern void (__cdecl* updateGameInput)();
+    using ErrorHandler = void (__cdecl*)(const char* format, ...);
+    extern ErrorHandler (__cdecl* getErrorHandler)(const char* file, int line);
     constexpr uint16_t Jump = 0x4000;
 }

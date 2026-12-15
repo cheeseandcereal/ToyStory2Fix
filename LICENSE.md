@@ -2,9 +2,14 @@
 
 Source: <https://github.com/cheeseandcereal/ToyStory2Fix>.
 
-This is a modified ToyStory2Fix distribution, based on RibShark's project and AndetSTK's fork. Original copyrights remain with their respective authors.
+This is a modified ToyStory2Fix distribution by cheeseandcereal, based on RibShark's project and AndetSTK's fork. Original copyrights remain with their respective authors.
 
-## Toy Story 2 Fix
+## Other licenses
+
+This program uses code subject to other licenses.
+
+### Toy Story 2 Fix [Original]
+
 Copyright (C) 2018  RibShark
 
 This program is free software: you can redistribute it and/or modify
@@ -20,10 +25,8 @@ GNU General Public License for more details.
 You should have received a copy of the GNU General Public License
 along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
-## Other licenses
-This program uses code subject to other licenses.
-
 ### WidescreenFixesPack
+
 MIT License
 
 Copyright (c) 2017 ThirteenAG
@@ -47,15 +50,43 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ### DxWrapper
+
 Copyright (C) 2017 Elisha Riedlinger
 
 This software is  provided 'as-is', without any express  or implied  warranty. In no event will the
 authors be held liable for any damages arising from the use of this software.
 Permission  is granted  to anyone  to use  this software  for  any  purpose,  including  commercial
 applications, and to alter it and redistribute it freely, subject to the following restrictions:
+
   1. The origin of this software must not be misrepresented; you must not claim that you  wrote the
      original  software. If you use this  software  in a product, an  acknowledgment in the product
      documentation would be appreciated but is not required.
   2. Altered source versions must  be plainly  marked as such, and  must not be  misrepresented  as
      being the original software.
   3. This notice may not be removed or altered from any source distribution.
+
+### SDL
+
+`SDL3.dll` is the unmodified official build of SDL.
+
+Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+
+This software is provided 'as-is', without any express or implied
+warranty.  In no event will the authors be held liable for any damages
+arising from the use of this software.
+
+Permission is granted to anyone to use this software for any purpose,
+including commercial applications, and to alter it and redistribute it
+freely, subject to the following restrictions:
+
+1. The origin of this software must not be misrepresented; you must not
+   claim that you wrote the original software. If you use this software
+   in a product, an acknowledgment in the product documentation would be
+   appreciated but is not required.
+2. Altered source versions must be plainly marked as such, and must not be
+   misrepresented as being the original software.
+3. This notice may not be removed or altered from any source distribution.
+
+### Button icons
+
+The controller button icons in `source/ButtonIcons.h` are taken from "16px Control Prompts" by Chequered Ink, <https://chequered.ink/16px-control-prompts/>, released into the public domain under [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/).

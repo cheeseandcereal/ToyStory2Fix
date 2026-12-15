@@ -13,9 +13,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 SOURCES = ["source/dllmain.cpp", "source/GameplayFixes.cpp", "source/Display.cpp",
            "source/Movement.cpp", "source/Controller.cpp", "includes/stdafx.cpp", "external/hooking/Hooking.Patterns.cpp"]
-INCLUDES = ["includes", "external/hooking", "external/injector/include", "external/inireader"]
-LIBRARIES = ["kernel32", "user32", "gdi32", "shell32", "ole32", "winmm"]
-PACKAGE = ["dsound.dll", "dsound.ini", "scripts/ToyStory2Fix.asi", "scripts/ToyStory2Fix.ini"]
+INCLUDES = ["includes", "external/hooking", "external/injector/include", "external/inireader", "external/SDL3/include"]
+LIBRARIES = ["kernel32", "user32", "gdi32", "shell32", "ole32", "winmm", "delayimp"]
+PACKAGE = ["dsound.dll", "dsound.ini", "SDL3.dll", "scripts/ToyStory2Fix.asi", "scripts/ToyStory2Fix.ini"]
 
 
 def run(command):
@@ -42,9 +42,9 @@ def main():
         objects.append(obj)
 
     output = ROOT / "data/scripts/ToyStory2Fix.asi"
-    run(["lld-link", "/nologo", "/machine:x86", "/dll", "/noimplib", f"/out:{output}"]
+    run(["lld-link", "/nologo", "/machine:x86", "/dll", "/noimplib", "/delayload:SDL3.dll", f"/out:{output}"]
         + [f"/libpath:{sdk / path}" for path in ["crt/lib/x86", "sdk/lib/ucrt/x86", "sdk/lib/um/x86"]]
-        + objects + [f"{name}.lib" for name in LIBRARIES])
+        + objects + [ROOT / "external/SDL3/lib/x86/SDL3.lib"] + [f"{name}.lib" for name in LIBRARIES])
 
     archive = ROOT / "build/ToyStory2Fix.zip"
     with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as package:

@@ -13,7 +13,7 @@ Toy Story 2 Fix is a program that fixes and enhances Toy Story 2 for the PC. Fea
 * Reduces load times in various places.
 * Allows setting the game's starting volume.
 * Various gameplay fixes for 60fps, removing unintended bugs including disk targeting, slopes/tilting platforms, floating emeny retreating, fan/conveyor speed, and more.
-* Better controller support: right stick camera, bindable D-pad and triggers, controller use in the controls menu, shared bindings, allow uninverting first-person mode.
+* Better controller support: including modern controller detection, support for plugging in controllers after the game has started, support for additional controller buttons/triggers/right stick, button icons in the controls menu, control the controller config menu with a controller, separate key and controller bindings, allow unbinding buttons in controller config, allow binding one key to multiple actions, better controller default binds, and more.
 * Automatically reset/re-initialize various things like airport fans and tarmac puzzle cutscene which normally require restarting the game.
 * Fixes some texture mapping/flickering bugs.
 * Fixes stray lines of pixels at the edges of HUD icons and other 2D sprites.
@@ -53,16 +53,12 @@ toy2.exe --fullscreen -w 640 -h 480
 
 ## Building
 
-### Windows
-
-Run `premake5.bat`, then build `build\ToyStory2Fix.sln` (Release, Win32) with Visual Studio.
-
-### Linux
-
-Requires `clang-cl`, `lld-link` and an unpacked MSVC/Windows SDK (for example from [xwin](https://github.com/Jake-Shadle/xwin)) laid out as `crt/{include,lib/x86}` and `sdk/{include/{ucrt,shared,um},lib/{ucrt,um}/x86}`:
+The fix is built on Linux. It requires `clang-cl`, `lld-link` and an unpacked MSVC/Windows SDK (for example from [xwin](https://github.com/Jake-Shadle/xwin)) laid out as `crt/{include,lib/x86}` and `sdk/{include/{ucrt,shared,um},lib/{ucrt,um}/x86}`:
 
 ```bash
 python3 build-linux.py /path/to/sdk
 ```
 
 This writes `data/scripts/ToyStory2Fix.asi` and packages `build/ToyStory2Fix.zip`.
+
+`python3 update-sdl.py VERSION` replaces the SDL headers, import library, license and `SDL3.dll` in the repository with those of an SDL release, for example `3.4.22`.

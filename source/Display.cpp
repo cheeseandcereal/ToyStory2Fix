@@ -1,5 +1,6 @@
 #include "stdafx.h"
 #include "Features.h"
+#include "Game.h"
 #include <algorithm>
 #include <cfloat>
 #include <cstdio>
@@ -7,6 +8,8 @@
 #include <initializer_list>
 #include <shellapi.h>
 #include <shobjidl.h>
+
+namespace Game { ErrorHandler (__cdecl* getErrorHandler)(const char* file, int line); }
 
 namespace
 {
@@ -44,8 +47,6 @@ namespace
     float aspectScale; // (4/3) / (render width / render height): the width of a 4:3 picture as a fraction of the render width
     float* canvasWidth; // the width of the game's 2D canvas: 512 in a level, on the level select and on the save pages, 320 on the other screens
     int (__cdecl* initDisplay)(HWND, void*, Device*, void*, uint32_t);
-    using ErrorHandler = void (__cdecl*)(const char* format, ...);
-    ErrorHandler (__cdecl* getErrorHandler)(const char* file, int line);
     DWORD* suppressErrorDialog;
     uint8_t** context; // the game's display context
     WNDPROC wndProc;
@@ -178,10 +179,9 @@ namespace
         }
         int result = initDisplay(hwnd, driver, device, mode, flags);
         if (result < 0) {
-            if (!getErrorHandler) return result;
             ShowWindow(hwnd, SW_HIDE); // The game window can cover the ownerless error dialog.
-            if (suppressErrorDialog) *suppressErrorDialog = 0;
-            auto throwError = getErrorHandler("ToyStory2Fix/source/Display.cpp", __LINE__);
+            *suppressErrorDialog = 0;
+            auto throwError = Game::getErrorHandler("ToyStory2Fix/source/Display.cpp", __LINE__);
             const auto code = static_cast<unsigned int>(result);
             DWORD renderWidth = width, renderHeight = height;
             if (flags & 1) { // native exclusive mode
@@ -448,11 +448,9 @@ void Display::Install(CIniReader& iniReader)
     injector::MakeCALL(pattern.get_first(1), SetSourceRect);
     // The native fatal handler writes toy2.err, shows a dialog unless suppressed, and exits.
     pattern = hook::pattern("68 ? ? ? ? 6A 67 68 ? ? ? ? E8 ? ? ? ? 83 C4 08 FF D0 83 C4 04"); //412B82
-    if (pattern.size() == 1)
-        getErrorHandler = injector::GetBranchDestination(pattern.get_first(12), false).get();
+    Game::getErrorHandler = injector::GetBranchDestination(pattern.get_first(12), false).get();
     pattern = hook::pattern("85 C0 75 0A C7 05 ? ? ? ? 01 00 00 00 8B 81 38 01 00 00"); //412BFF
-    if (pattern.size() == 1)
-        suppressErrorDialog = *pattern.get_first<DWORD*>(6);
+    suppressErrorDialog = *pattern.get_first<DWORD*>(6);
     pattern = hook::pattern("8B 44 24 14 50 51 E8 ? ? ? ? 83 C4 14 85 C0"); //412CC6
     initDisplay = injector::MakeCALL(pattern.get_first(6), InitDisplay).get();
     pattern = hook::pattern("8B 0D ? ? ? ? E9 ? ? ? ? 90 90 90 90 90 8B 0D ? ? ? ? E9"); //4ABD30

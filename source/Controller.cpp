@@ -3,133 +3,207 @@
 #include "Game.h"
 #define DIRECTINPUT_VERSION 0x0500
 #include <dinput.h>
+#include <SDL3/SDL.h>
+#include "ButtonIcons.h"
 
 namespace
 {
     using Game::Jump;
     constexpr uint16_t Menu = 0x08, Up = 0x10, Right = 0x20, Down = 0x40, Left = 0x80, CameraLeft = 0x100, CameraRight = 0x200, Cancel = 0x1000;
-    constexpr int DpadUp = 0x422, DpadRight = 0x423, DpadDown = 0x424, DpadLeft = 0x425, LeftTrigger = 0x426, RightTrigger = 0x427; // pseudo-keys after the 32 joystick buttons
+    // Controller input n is bit n of Input::pressed and binding key 0x400 + n
+    constexpr int South = 0, Start = 7, DpadUp = 34, RightStickUp = 40, Inputs = 44;
+    constexpr int Threshold = 11200; // the game's left stick threshold
+    // Escape unbinds a row that waits: Capture returns a controller key that no input has, or no key
+    constexpr int NoInput = 0x420, NoKey = 0;
 
     struct Binding { int key; uint32_t actions; };
+    // All open gamepads combined; raw, family, faces and has describe the one a button was pressed on last
+    struct Input { bool open, raw; uint8_t family; int8_t faces[4]; int16_t x, y; uint64_t pressed, has; };
 
     Binding* bindings; // 38 entries, key -1 = empty
-    uint64_t buttons; // buttons in bits 0-31, D-pad and triggers in bits 32-37
-    bool valid; // buttons holds a fresh joystick sample
     uint16_t* actions; // actions pressed this frame
     int32_t* movement; // X, Y walking input; the game writes it only while the left stick is deflected
-    uint32_t* directions; // Up/Down/Left/Right from the left stick
-    uint16_t camera, triggers; // right stick and trigger states, kept between frames for hysteresis
-    bool enhanced, rightStickCamera; // EnhancedControllerSupport and BindRightAnalogStickToCamera
+    DIJOYSTATE* state;
+    HANDLE request, sampled; // events: the game asks for a sample, the SDL thread has stored one
+    Input sample, pad; // the SDL thread's sample and the game's copy of it
     int (__cdecl* capture)();
+    void (__cdecl* add)(int key, uint32_t actions);
     const char* (__cdecl* bindingName)(int key);
+    void (__cdecl* drawName)(int x, int y, const char* name, int style, int align, int scale);
+    void (__cdecl* queueSprite)(float x, float y, float width, float height, const float* uv, const float* uv2, int texture, uint32_t color, int flags);
+    uint32_t (__cdecl* applyGamma)(uint32_t color);
+    char label[3]; // BindingName's result for an icon: its index in buttonIcons, then the text behind it
     int (__cdecl* configure)();
     uint8_t (__cdecl* keyPressed)(uint32_t key);
 
     struct
     {
         bool active;
+        bool keyboard; // a key operated the menu last
         uint64_t held; // inputs still held from the press that opened the capture step
         uint16_t previous, pressed; // menu actions held last frame and pressed this frame
         DWORD repeatAt;
     } menu;
 
-    void ReplaceDefault(uint32_t action, int keyboard, int button, int replacement, int reservedKey = -1, uint32_t sharedAction = 0)
+    // Inputs 0-9 have the button order of an Xbox controller in DirectInput, so saved bindings keep their meaning
+    constexpr struct { int input; SDL_GamepadButton button; } buttons[] = {
+        {0, SDL_GAMEPAD_BUTTON_SOUTH}, {1, SDL_GAMEPAD_BUTTON_EAST}, {2, SDL_GAMEPAD_BUTTON_WEST}, {3, SDL_GAMEPAD_BUTTON_NORTH},
+        {4, SDL_GAMEPAD_BUTTON_LEFT_SHOULDER}, {5, SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER}, {6, SDL_GAMEPAD_BUTTON_BACK}, {7, SDL_GAMEPAD_BUTTON_START},
+        {8, SDL_GAMEPAD_BUTTON_LEFT_STICK}, {9, SDL_GAMEPAD_BUTTON_RIGHT_STICK}, {10, SDL_GAMEPAD_BUTTON_GUIDE}, {11, SDL_GAMEPAD_BUTTON_MISC1},
+        {12, SDL_GAMEPAD_BUTTON_RIGHT_PADDLE1}, {13, SDL_GAMEPAD_BUTTON_LEFT_PADDLE1}, {14, SDL_GAMEPAD_BUTTON_RIGHT_PADDLE2}, {15, SDL_GAMEPAD_BUTTON_LEFT_PADDLE2},
+        {16, SDL_GAMEPAD_BUTTON_TOUCHPAD}, {17, SDL_GAMEPAD_BUTTON_MISC2}, {18, SDL_GAMEPAD_BUTTON_MISC3}, {19, SDL_GAMEPAD_BUTTON_MISC4},
+        {20, SDL_GAMEPAD_BUTTON_MISC5}, {21, SDL_GAMEPAD_BUTTON_MISC6},
+        {34, SDL_GAMEPAD_BUTTON_DPAD_UP}, {35, SDL_GAMEPAD_BUTTON_DPAD_RIGHT}, {36, SDL_GAMEPAD_BUTTON_DPAD_DOWN}, {37, SDL_GAMEPAD_BUTTON_DPAD_LEFT},
+    };
+    // The triggers, then right stick up, right, down, left
+    constexpr struct { int input; SDL_GamepadAxis axis; int sign; } axes[] = {
+        {38, SDL_GAMEPAD_AXIS_LEFT_TRIGGER, 1}, {39, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER, 1}, {40, SDL_GAMEPAD_AXIS_RIGHTY, -1},
+        {41, SDL_GAMEPAD_AXIS_RIGHTX, 1}, {42, SDL_GAMEPAD_AXIS_RIGHTY, 1}, {43, SDL_GAMEPAD_AXIS_RIGHTX, -1},
+    };
+    // No axis but the left stick's: another one can be a trigger, which rests at one end
+    constexpr char rawMapping[] = "*,raw,a:b0,b:b1,x:b2,y:b3,leftshoulder:b4,rightshoulder:b5,back:b6,start:b7,leftstick:b8,rightstick:b9,guide:b10,misc1:b11,"
+        "paddle1:b12,paddle2:b13,paddle3:b14,paddle4:b15,touchpad:b16,misc2:b17,misc3:b18,misc4:b19,misc5:b20,misc6:b21,"
+        "leftx:a0,lefty:a1,dpup:h0.1,dpright:h0.2,dpdown:h0.4,dpleft:h0.8,";
+
+    // SDL has its own thread: it reads window messages and initializes COM on the thread that runs it
+    DWORD WINAPI SdlThread(LPVOID)
     {
-        // Rebinding an action in the controls menu removes its stock keyboard and joystick entries together.
-        bool hasKeyboard = false;
-        Binding* original = nullptr;
-        for (int i = 0; i < 38; i++) {
-            auto& binding = bindings[i];
-            if (binding.key == -1) continue;
-            if (binding.key == replacement && binding.actions != sharedAction)
-                return; // keep a custom use of the destination button
-            if (!(binding.actions & action)) continue;
-            if (binding.actions != action) return;
-            if (binding.key == keyboard) hasKeyboard = true;
-            else if (binding.key == button && !original) original = &binding;
-            else if (binding.key != reservedKey) return; // the action already has a custom binding
+        SDL_SetHintWithPriority(SDL_HINT_TIMER_RESOLUTION, "0", SDL_HINT_OVERRIDE);
+        SDL_SetHintWithPriority(SDL_HINT_JOYSTICK_ENHANCED_REPORTS, "auto", SDL_HINT_OVERRIDE);
+        SDL_SetHintWithPriority(SDL_HINT_NO_SIGNAL_HANDLERS, "1", SDL_HINT_OVERRIDE); // SDL otherwise takes over Ctrl+C in a process with a console
+        if (!SDL_Init(SDL_INIT_GAMEPAD)) return 0;
+        SDL_JoystickID used = 0; // the gamepad a button was pressed on last
+        for (;;) {
+            WaitForSingleObject(request, INFINITE);
+            SDL_Event event;
+            while (SDL_PollEvent(&event)) { // also updates the gamepads' state
+                if (event.type == SDL_EVENT_JOYSTICK_ADDED) {
+                    // A wheel, flight stick or throttle gets no mapping: its resting axes would hold a direction
+                    SDL_JoystickType type = SDL_GetJoystickTypeForID(event.jdevice.which);
+                    if (!SDL_IsGamepad(event.jdevice.which) && type != SDL_JOYSTICK_TYPE_WHEEL && type != SDL_JOYSTICK_TYPE_FLIGHT_STICK && type != SDL_JOYSTICK_TYPE_THROTTLE)
+                        SDL_SetGamepadMapping(event.jdevice.which, rawMapping);
+                } else if (event.type == SDL_EVENT_GAMEPAD_ADDED)
+                    SDL_OpenGamepad(event.gdevice.which);
+                else if (event.type == SDL_EVENT_GAMEPAD_REMOVED)
+                    SDL_CloseGamepad(SDL_GetGamepadFromID(event.gdevice.which));
+                else if (event.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN)
+                    used = event.gbutton.which;
+            }
+            Input next = {};
+            SDL_JoystickID* ids = SDL_GetGamepads(nullptr);
+            for (int i = 0; ids && ids[i]; i++) {
+                SDL_Gamepad* gamepad = SDL_GetGamepadFromID(ids[i]);
+                if (!gamepad) continue; // it failed to open
+                next.open = true;
+                if (!SDL_GetGamepadFromID(used)) used = ids[i]; // no button pressed yet, or that gamepad is gone
+                if (ids[i] == used) {
+                    // SDL gives rawMapping to later joysticks of the same model by itself, so the mapping's name marks it
+                    const char* name = SDL_GetGamepadName(gamepad);
+                    next.raw = name && !strcmp(name, "raw");
+                    const unsigned type = SDL_GetGamepadType(gamepad);
+                    if (type < sizeof(families)) next.family = families[type];
+                    // The Steam Controller of 2015, with Valve's product IDs below the Steam Deck's, has none of that family's marks
+                    if (type == SDL_GAMEPAD_TYPE_STEAM && SDL_GetGamepadVendor(gamepad) == 0x28DE && SDL_GetGamepadProduct(gamepad) < 0x1205) next.family = 0;
+                    for (const auto& item : buttons)
+                        if (SDL_GamepadHasButton(gamepad, item.button)) next.has |= 1ull << item.input;
+                    for (const auto& item : axes)
+                        if (SDL_GamepadHasAxis(gamepad, item.axis)) next.has |= 1ull << item.input;
+                    for (int b = 0; b < 4; b++) {
+                        const unsigned face = SDL_GetGamepadButtonLabel(gamepad, buttons[b].button);
+                        next.faces[b] = face < sizeof(faceIcons[0]) ? faceIcons[type == SDL_GAMEPAD_TYPE_XBOX360 || type == SDL_GAMEPAD_TYPE_XBOXONE][face] : -1;
+                    }
+                }
+                for (const auto& item : buttons)
+                    if (SDL_GetGamepadButton(gamepad, item.button)) next.pressed |= 1ull << item.input;
+                for (const auto& item : axes)
+                    if (SDL_GetGamepadAxis(gamepad, item.axis) * item.sign > Threshold) next.pressed |= 1ull << item.input;
+                int x = SDL_GetGamepadAxis(gamepad, SDL_GAMEPAD_AXIS_LEFTX), y = SDL_GetGamepadAxis(gamepad, SDL_GAMEPAD_AXIS_LEFTY);
+                if (abs(x) > abs(next.x)) next.x = x;
+                if (abs(y) > abs(next.y)) next.y = y;
+            }
+            SDL_free(ids);
+            sample = next;
+            SetEvent(sampled);
         }
-        if (hasKeyboard && original)
-            *original = {replacement, replacement == -1 ? 0u : action};
+    }
+
+    Binding* Find(uint32_t action, bool controller)
+    {
+        for (int i = 0; i < 38; i++)
+            if (bindings[i].actions == action && (bindings[i].key >= 0x400) == controller) return &bindings[i];
+        return nullptr;
+    }
+
+    constexpr uint32_t NoDirection = ~(uint32_t)(Up | Right | Down | Left);
+    // Camera Right comes before Menu: its stock button, Start, is Menu's default
+    constexpr struct Default { uint32_t action; int key, stockKey, stockButton; uint32_t shared; } defaults[] = {
+        {CameraLeft, 0x42B, DIK_DELETE, 0x406, 0}, // right stick left
+        {CameraRight, 0x429, DIK_NEXT, 0x407, 0}, // right stick right
+        {Menu, 0x407, DIK_RETURN, 0x408, 0}, // Start
+        {Cancel, 0x401, DIK_X, 0x409, 0x8000}, // B, shared with Laser
+        {Up, 0x422, -1, -1, NoDirection}, {Right, 0x423, -1, -1, NoDirection}, {Down, 0x424, -1, -1, NoDirection}, {Left, 0x425, -1, -1, NoDirection}, // the D-pad
+    };
+
+    void SetDefault(const Default& item, bool replaceStock)
+    {
+        for (int i = 0; i < 38; i++)
+            if (bindings[i].key == item.key && (bindings[i].actions & ~item.shared)) return; // an action that may not share the input has it
+        Binding* controller = Find(item.action, true), * keyboard = Find(item.action, false);
+        if (!controller) add(item.key, item.action);
+        else if (replaceStock && controller->key == item.stockButton && keyboard && keyboard->key == item.stockKey) controller->key = item.key;
     }
 
     void __cdecl ApplyProfileDefaults()
     {
-        ReplaceDefault(CameraLeft, DIK_DELETE, 0x406, -1);
-        ReplaceDefault(CameraRight, DIK_NEXT, 0x407, -1);
-        ReplaceDefault(Menu, DIK_RETURN, 0x408, 0x407, DIK_F2);
-        ReplaceDefault(Cancel, DIK_X, 0x409, 0x401, DIK_ESCAPE, 0x8000); // share with Laser
+        // Controller::Install can run inside DllMain, where it must not load a DLL or use the game's error exit
+        if (!LoadLibraryA("SDL3.dll"))
+            Game::getErrorHandler("ToyStory2Fix/source/Controller.cpp", __LINE__)("SDL3.dll from ToyStory2Fix is missing.\r\n\r\nCopy it from the ToyStory2Fix ZIP file into the game folder, next to toy2.exe.");
+        CreateThread(nullptr, 0, SdlThread, nullptr, 0, nullptr);
+        // A table without the mark, NoInput for no action, is not from this fix: its stock buttons are the game's
+        const bool replaceStock = !Find(0, true);
+        if (replaceStock) add(NoInput, 0);
+        for (const auto& item : defaults)
+            SetDefault(item, replaceStock);
     }
 
-    uint16_t ExtraActions(unsigned pressed)
+    uint16_t Bound(uint64_t pressed)
     {
-        unsigned defaults = pressed & 15; // physical D-pad directions without an explicit direction binding
         uint16_t bound = 0;
         for (int i = 0; i < 38; i++) {
-            const auto& binding = bindings[i];
-            if (binding.key < DpadUp || binding.key > RightTrigger) continue;
-            unsigned bit = 1u << (binding.key - DpadUp);
-            if (!(pressed & bit)) continue;
-            bound |= binding.actions;
-            if (binding.actions & (Up | Right | Down | Left)) defaults &= ~bit;
+            unsigned input = (unsigned)bindings[i].key - 0x400; // a loaded key can be any value
+            if (input < Inputs && (pressed >> input & 1)) bound |= bindings[i].actions;
         }
-        return bound | (defaults << 4);
+        return bound;
     }
 
-    // Replaces the joystick GetDeviceState call: adds right stick camera control, D-pad and trigger bindings
-    HRESULT WINAPI ReadJoystick(IDirectInputDevice2A* device, DWORD size, DIJOYSTATE* state)
+    // Replaces the game's joystick read. False makes the game skip its joystick code
+    bool __cdecl ReadGamepads()
     {
-        HRESULT result = device->GetDeviceState(size, state);
-        valid = SUCCEEDED(result);
-        if (!valid)
-            return result;
-        // The game uses one joystick interface for the process lifetime.
-        DIDEVICEOBJECTINSTANCEA object = {sizeof(object)};
-        auto hasAxis = [&](DWORD offset) { return SUCCEEDED(device->GetObjectInfo(&object, offset, DIPH_BYOFFSET)); };
-        // Xbox controllers report the right stick on Rx and both triggers on Z. Controllers with an Rz axis, such as PlayStation ones, report the right stick on Z.
-        static const bool stickOnZ = hasAxis(DIJOFS_RZ);
-        static const bool hasStick = hasAxis(stickOnZ ? DIJOFS_Z : DIJOFS_RX), hasTriggers = !stickOnZ && hasAxis(DIJOFS_Z);
-        int rx = (stickOnZ ? state->lZ : state->lRx) - 0x8000, engage = 0x8000 * 35 / 100, release = 0x8000 * 25 / 100; // 0-65535 axis range, as the game assumes for X/Y
-        if (!rightStickCamera || !hasStick) camera = 0;
-        else if (rx <= -engage) camera = CameraLeft;
-        else if (rx >= engage) camera = CameraRight;
-        else if ((camera == CameraLeft && rx > -release) || (camera == CameraRight && rx < release)) camera = 0;
-        if (!enhanced) {
-            *actions |= camera;
-            return result;
-        }
-        // Xbox-style combined Z; independent simultaneous triggers require XInput.
-        int z = state->lZ - 0x8000;
-        if (!hasTriggers) triggers = 0;
-        else if (z >= engage) triggers = 16;
-        else if (z <= -engage) triggers = 32;
-        else if ((triggers == 16 && z < release) || (triggers == 32 && z > -release)) triggers = 0;
-        DWORD pov = state->rgdwPOV[0];
-        constexpr unsigned masks[] = {1, 3, 2, 6, 4, 12, 8, 9};
-        unsigned dpad = pov < 36000 ? masks[((pov + 2250) / 4500) & 7] : 0;
-        unsigned extra = dpad | triggers;
-        buttons = (uint64_t)extra << 32;
-        for (int i = 0; i < 32; i++)
-            if (state->rgbButtons[i]) buttons |= 1ull << i;
-        uint16_t bound = camera | ExtraActions(extra);
+        static bool busy; // SDL has not finished the last sample: it can take long while it scans for devices
+        if (!busy) SetEvent(request);
+        busy = WaitForSingleObject(sampled, busy ? 0 : 5) == WAIT_TIMEOUT;
+        if (!busy) pad = sample; // SDL writes sample only between request and sampled
+        state->lX = pad.x + 0x8000; // the game maps the left stick itself
+        state->lY = pad.y + 0x8000;
+        memcpy(state->rglSlider, &pad.pressed, sizeof(pad.pressed)); // the pressed inputs for other tools such as Toy2UtilityBelt, in a field the game does not read
+        uint16_t bound = Bound(pad.pressed);
         *actions |= bound;
         if (bound & (Up | Right | Down | Left)) { // walk at full speed like the arrow keys; a deflected stick still overrides this
             movement[0] = ((bound & Right) ? 0x8000 : 0) - ((bound & Left) ? 0x8000 : 0);
             movement[1] = ((bound & Up) ? 0x8000 : 0) - ((bound & Down) ? 0x8000 : 0);
         }
-        return result;
+        return pad.open;
     }
 
     // Wraps the controls menu update: A changes, Start accepts, Cancel cancels, stick or D-pad up/down navigate
     int __cdecl Configure()
     {
-        uint64_t sources = valid ? buttons : 0;
         DWORD now = GetTickCount();
-        uint16_t navigation = valid ? (*directions | ExtraActions((sources >> 32) & 15)) & (Up | Down) : 0;
-        uint16_t down = navigation | (*actions & Cancel) |
-            ((sources & 1) ? Jump : 0) | ((sources & 0x80) ? Menu : 0);
-        menu.pressed = menu.active ? down & ~menu.previous : 0;
-        if (!menu.active || navigation != (menu.previous & (Up | Down))) {
+        uint16_t bound = Bound(pad.pressed & ~(1ull << South | 1ull << Start)); // A and Start are the list's own buttons
+        uint16_t navigation = (bound & (Up | Down)) | (pad.y < -Threshold ? Up : pad.y > Threshold ? Down : 0);
+        uint16_t down = navigation | (bound & Cancel) | ((pad.pressed >> South & 1) ? Jump : 0) | ((pad.pressed >> Start & 1) ? Menu : 0);
+        menu.pressed = down & ~menu.previous;
+        if (navigation != (menu.previous & (Up | Down))) {
             menu.repeatAt = now + 350;
         } else if (navigation && (int)(now - menu.repeatAt) >= 0) {
             menu.pressed |= navigation;
@@ -146,37 +220,95 @@ namespace
         uint8_t pressed = keyPressed(key);
         if (!menu.active)
             return 0;
-        uint16_t action = key == 0xC8 ? Up : key == 0xD0 ? Down : key == 0x01 ? Cancel : key == 0x1C ? Menu : key == 0x39 ? Jump : 0;
+        uint16_t action = key == DIK_UP ? Up : key == DIK_DOWN ? Down : key == DIK_ESCAPE ? Cancel : key == DIK_RETURN ? Menu : key == DIK_SPACE ? Jump : 0;
         if (menu.pressed & action)
             pressed = 0x80;
-        if (pressed && key == 0x39)
-            menu.held = valid ? buttons : 0;
-        if (pressed && (key == 0x01 || key == 0x1C))
+        if (pressed)
+            menu.keyboard = !(menu.pressed & action);
+        if (pressed && key == DIK_SPACE)
+            menu.held = pad.pressed;
+        if (pressed && (key == DIK_ESCAPE || key == DIK_RETURN))
             menu.active = false; // Esc or Return ends the menu; ignore the later checks this frame
         return pressed;
     }
 
-    // Replaces the controls menu's key capture: waits for held inputs to release, and allows D-pad and trigger bindings
+    // Wraps the controls menu's key capture: adds the controller inputs, and Escape unbinds
     int __cdecl Capture()
     {
-        int key = capture();
-        if (valid)
-            menu.held &= buttons;
-        if (menu.held)
-            return key == 0x01 ? key : -1;
-        if (valid && (key == -1 || key == 0x800)) // nothing, or an analog stick direction
-            for (int i = 0; i < 6; i++)
-                if (buttons & (1ull << (32 + i))) return DpadUp + i;
+        int key = capture(); // a key, 0x800 while the left stick is deflected, or -1
+        menu.held &= pad.pressed;
+        if (key == DIK_ESCAPE) {
+            keyPressed(key); // consumes the press, so a held Escape does not leave the menu
+            return pad.open && !menu.keyboard ? NoInput : NoKey;
+        }
+        if (key == -1 || key == 0x800)
+            for (int i = 0; i < Inputs; i++)
+                if ((pad.pressed & ~menu.held) >> i & 1) return 0x400 + i;
         return key;
+    }
+
+    // Replaces the controls menu's store of a captured key: it becomes the action's binding of its kind
+    void __cdecl Store(int key, uint32_t action)
+    {
+        Binding* binding = Find(action, key >= 0x400);
+        if (key == NoKey) {
+            if (binding) *binding = {-1, 0};
+            return;
+        }
+        menu.keyboard = key < 0x400;
+        if (binding) binding->key = key;
+        else add(key, action);
     }
 
     const char* __cdecl BindingName(int key, uint32_t action)
     {
-        static const char* names[] = {"dpad up", "dpad right", "dpad down", "dpad left", "l trigger", "r trigger"};
-        if (key == -1)
-            for (int i = 0; i < 4; i++)
-                if (action == (unsigned)(Up << i) && (ExtraActions(1u << i) & action)) return names[i];
-        return key >= DpadUp && key <= RightTrigger ? names[key - DpadUp] : bindingName(key);
+        // Names of inputs without an icon. The first seven are the columns of familyIcons
+        static const struct { unsigned input; const char* name; } roles[] = {
+            {4, "l shoulder"}, {5, "r shoulder"}, {6, "select"}, {7, "start"}, {10, "guide"}, {38, "l trigger"}, {39, "r trigger"},
+            {12, "r paddle 1"}, {13, "l paddle 1"}, {14, "r paddle 2"}, {15, "l paddle 2"}, {16, "touchpad"},
+        };
+        const bool controller = pad.open && !menu.keyboard;
+        const Binding* binding = Find(action, controller);
+        // No binding: the fixed key. The game picks it itself for -1, but has F1 and F2 crossed
+        key = binding ? binding->key : action == Jump ? DIK_F1 : action == Menu ? DIK_F2 : -1;
+        if (!controller) return bindingName(key);
+        const unsigned input = key - 0x400; // beyond Inputs without a controller binding
+        if (input >= Inputs || !(pad.has >> input & 1)) return "???"; // the game's text for no binding
+        if (pad.raw && input < DpadUp) return bindingName(key); // a button of a joystick with rawMapping: the game's joy N
+        unsigned role = 0;
+        while (role < std::size(roles) && roles[role].input != input) role++;
+        const int icon = input < 4 ? pad.faces[input] : role < 7 ? familyIcons[pad.family][role] : sharedIcons[input];
+        if (icon < 0) return role < std::size(roles) ? roles[role].name : bindingName(key);
+        label[0] = icon;
+        label[1] = input < RightStickUp ? 0 : "ADBC"[input - RightStickUp]; // a right stick direction: its arrow in the game's font
+        return label;
+    }
+
+    // Wraps the menu's draw of a binding name at x, y of its 320 x 256 canvas: draws label as an icon
+    void __cdecl DrawBindingName(int x, int y, const char* name, int style, int align, int scale)
+    {
+        if (name != label) return drawName(x, y, name, style, align, scale);
+        static const float uv[2] = {};
+        // An icon pixel: 2 screen pixels at 540 lines, square on the 4:3 picture
+        const float height = 1.0f / 270, width = height * 0.75f, overlap = 1.0f / 65536;
+        const uint32_t gamma = applyGamma(64) & 0xFF; // 64 times the factor by which the game multiplies a sprite's color: 2, 2.5 or 3
+        // Right of the menu's scroll arrow, or centered below the action and clear of the lower arrow
+        if (align) { x -= label[1] ? 12 : 7; y--; } else x += 3;
+        const uint64_t* icon = buttonIcons[label[0]];
+        for (int row = 0; row < 16; row++)
+            for (int column = 0, start = 0; column < 16; column++) {
+                const uint32_t pixel = icon[row] >> (60 - 4 * column) & 15;
+                if (column < 15 && pixel == (icon[row] >> (56 - 4 * column) & 15)) continue; // the run of equal pixels from start goes on
+                if (pixel) {
+                    uint32_t color = 0xFF000000;
+                    for (int shift = 0; shift < 24; shift += 8) color |= ((iconColors[pixel] >> shift & 0xFF) * 64 + gamma - 1) / gamma << shift;
+                    // Edges slightly early: one on a screen pixel's center then rounds alike for both neighbors
+                    queueSprite(x / 320.0f + start * width - 2 * overlap, (y - 2) / 256.0f + row * height - 2 * overlap,
+                                (column + 1 - start) * width + overlap, height + overlap, uv, uv, 0, color, 0xC40);
+                }
+                start = column + 1;
+            }
+        if (label[1]) drawName(x + 14, y, label + 1, style, 0, scale);
     }
 
     uint16_t* pauseActions;
@@ -233,21 +365,29 @@ void Controller::Install(CIniReader& iniReader, bool specialPauseMenu)
     }
 
     /* Better controller support */
-    enhanced = iniReader.ReadBoolean(INI_KEY, "EnhancedControllerSupport", true);
-    rightStickCamera = iniReader.ReadBoolean(INI_KEY, "BindRightAnalogStickToCamera", true);
-    if (enhanced || rightStickCamera) {
-        pattern = hook::pattern("66 8B 3D ? ? ? ? BB C0 2B 00 00"); //414C6E
-        actions = *pattern.get_first<uint16_t*>(3);
-        pattern = hook::pattern("68 ? ? ? ? 6A 50 50 8B 08 FF 51 24"); //414C47
-        injector::MakeCALL(pattern.get_first(8), ReadJoystick); // replaces mov ecx,[eax]; call [ecx+24h] (GetDeviceState)
-    }
+    const bool enhanced = iniReader.ReadBoolean(INI_KEY, "EnhancedControllerSupport", true);
     if (enhanced) {
+        request = CreateEventA(nullptr, FALSE, FALSE, nullptr);
+        sampled = CreateEventA(nullptr, FALSE, FALSE, nullptr);
+
+        // Replace the game's joystick read: its check for a joystick, Poll, Acquire and GetDeviceState
+        pattern = hook::pattern("39 3D ? ? ? ? 0F 84 ? ? ? ? A1 ? ? ? ? 50 8B 08 FF 51 64 85 C0 74 0B A1 ? ? ? ? 50 8B 10 FF 52 1C A1 ? ? ? ? 68 ? ? ? ? 6A 50 50 8B 08 FF 51 24 85 C0 74 0B A1 ? ? ? ? 50 8B 10 FF 52 1C A1 ? ? ? ? 8B 15 ? ? ? ? 66 8B 3D ? ? ? ? BB C0 2B 00 00"); //414C1C
+        state = *pattern.get_first<DIJOYSTATE*>(0x2C);
+        actions = *pattern.get_first<uint16_t*>(0x55);
+        auto noJoystick = injector::ReadRelativeOffset(pattern.get_first(8)); // where the check jumps without a joystick
+        injector::MakeCALL(pattern.get_first(0), ReadGamepads);
+        injector::WriteMemory<uint32_t>(pattern.get_first(5), 0x3E75C084, true); // test al,al; jnz to the code after GetDeviceState
+        injector::MakeJMP(pattern.get_first(9), noJoystick);
+        // The game opens no joystick itself: SDL asks for exclusive access to DirectInput devices
+        pattern = hook::pattern("A1 ? ? ? ? 57 33 FF 3B C5 0F 8E ? ? ? ? 53 56 BB ? ? ? ? A1"); //4153BA
+        injector::WriteMemory<uint16_t>(pattern.get_first(10), 0xE990, true); // jle -> jmp: skip the device loop, as without a joystick
+
         pattern = hook::pattern("B9 ? ? ? ? 8B 31 81 FE 00 04 00 00 7C 15"); //414C91
         bindings = *pattern.get_first<Binding*>(1);
         pattern = hook::pattern("A3 ? ? ? ? 89 0D ? ? ? ? 66 89 3D ? ? ? ? 5F 5E 5D 5B C3"); //414DF4
         movement = *pattern.get_first<int32_t*>(1);
 
-        // Apply controller defaults after the optional Toy299.sav load (the original call is a no-op)
+        // Start SDL and apply controller defaults after the optional Toy299.sav load (the original call is a no-op)
         pattern = hook::pattern("E8 ? ? ? ? E8 ? ? ? ? E8 ? ? ? ? 5E 5D 5B 81 C4 04 02 00 00 C3"); //48E96F
         injector::MakeCALL(pattern.get_first(5), ApplyProfileDefaults);
 
@@ -255,14 +395,19 @@ void Controller::Install(CIniReader& iniReader, bool specialPauseMenu)
         capture = injector::MakeCALL(pattern.get_first(0), Capture).get();
         pattern = hook::pattern("50 E8 ? ? ? ? 8B ? 24 18 8B F8 A1"); //49C4EF
         bindingName = injector::MakeCALL(pattern.get_first(1), BindingName).get();
+        pattern = hook::pattern("E8 ? ? ? ? 83 C4 18 8B 54 24 10 8B 45 08"); //49C61C
+        drawName = injector::MakeCALL(pattern.get_first(0), DrawBindingName).get();
+        pattern = hook::pattern("A1 ? ? ? ? 56 85 C0 0F 84 E7 00 00 00 8B 44 24 24 57 8B 7C 24 2C"); //4B8CC0
+        queueSprite = injector::auto_pointer(pattern.get_first(0));
+        applyGamma = injector::GetBranchDestination(pattern.get_first(0xBD)).get(); // queueSprite's call for the sprite's color
 
-        // Rebinding replaces only the selected action's key, so several actions can share a key or button
-        pattern = hook::pattern("? E8 ? ? ? ? 56 E8 ? ? ? ? 8B ? ? ? ? ? C7 05"); //49C9B5
+        // The controls menu stores a captured key through Store alone
+        pattern = hook::pattern("? E8 ? ? ? ? 56 E8 ? ? ? ? 8B ? ? ? ? ? C7 05 ? ? ? ? 1E 00 00 00 8B ? ? ? ? ? ? ? 56 E8"); //49C9B5
+        injector::MakeNOP(pattern.get_first(1), 5); // call that removed every binding of the action
         injector::MakeNOP(pattern.get_first(7), 5); // call that removed the key from every binding
+        add = injector::MakeCALL(pattern.get_first(37), Store).get(); // call that appended the key to the table
 
         // Operate the controls menu with the controller
-        pattern = hook::pattern("89 15 ? ? ? ? 7D 0D BA 80 00 00 00"); //414DA7
-        directions = *pattern.get_first<uint32_t*>(2);
         pattern = hook::pattern("3B E8 75 09 E8 ? ? ? ? 89 44 24 ?"); //43777E
         configure = injector::MakeCALL(pattern.get_first(4), Configure).get();
         uintptr_t configureAddress = (uintptr_t)configure; //49C420
@@ -272,6 +417,10 @@ void Controller::Install(CIniReader& iniReader, bool specialPauseMenu)
         pattern = hook::pattern("75 ? 68 ? ? ? ? 68 ? 00 00 00 68 A0 00 00 00 E8 ? ? ? ? 68 00 06 00 00 6A 01 53 68 ? ? ? ? 68 ? 00 00 00"); //49C6D6
         injector::WriteMemory(pattern.get_first(3), "ABto select, jump to change", true); // AB are the game's arrow glyphs
         injector::WriteMemory(pattern.get_first(31), "menu to accept, esc to cancel", true);
+        // The jne leads to the text of a row that waits for an input: one line, and a second one in nine releases
+        auto prompt = pattern.get_first<uint8_t>(2) + *pattern.get_first<int8_t>(1);
+        injector::WriteMemory(prompt + 1, "press key/button or esc to unbind", true);
+        if (prompt[20] == 0x68) injector::WriteMemory(prompt + 29, "", true);
     }
 
     if (specialPauseMenu) {
