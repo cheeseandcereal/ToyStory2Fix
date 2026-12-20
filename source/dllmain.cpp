@@ -146,6 +146,7 @@ static void Init()
     Display::Install(iniReader);
     Movement::Install(iniReader);
     Controller::Install(iniReader, specialPauseMenu);
+    Sound::Install(iniReader);
 
     /* Use the folder of toy2.exe instead of the install paths in the registry */
     if (iniReader.ReadBoolean(INI_KEY, "BypassRegistry", true)) {
@@ -209,14 +210,6 @@ static void Init()
         pattern = hook::pattern("74 0A 55 57 E8 ? ? ? ? 83 C4 08 53 56"); //49AB9F
         if (pattern.size() == 1)
             injector::WriteMemory<uint8_t>(pattern.get_first(1), 0x72, true); // no background card: jump past the wait to the video playback check
-    }
-
-    /* Start the game with the chosen music and sfx volume */
-    int startupVolume = ReadInteger(iniReader, "StartupVolume", -1);
-    if (startupVolume >= 0 && startupVolume <= 10) { // the range of the game's volume sliders
-        pattern = hook::pattern("6A 08 6A 08 66 89 ? ? ? ? ? 89 ? ? ? ? ? 66 89 ? ? ? ? ? 66 89 ? ? ? ? ? 66 C7 05 ? ? ? ? 17 00 C6 05 ? ? ? ? C0 C6 05 ? ? ? ? 08 C6 05 ? ? ? ? 08 E8"); //49D94B
-        for (int immediate : {1, 3, 0x35, 0x3C}) // push 8; push 8 (the sfx and music volume to apply); mov [music slider], 8; mov [sfx slider], 8
-            injector::WriteMemory(pattern.get_first(immediate), uint8_t(startupVolume), true);
     }
 
     if (enemyCoinFix || specialPauseMenu) {

@@ -124,8 +124,8 @@ namespace
                 if (ids[i] == touched) {
                     // Wine ends a vibration after a second unless a strength changes, so both alternate between two near values
                     const int refresh = GetTickCount() / 500 % 2;
-                    // Vibration strength tuned by hand so it's not excessive (tested on xbox, steam, switch): large motor up to 13% [33/258], small motor 70% when on.
-                    SDL_RumbleGamepad(gamepad, (rumble & 0xFE) * (33 - refresh), (rumble & 1) * (0xFFFF * 70 / 100 - refresh), 100); // each sample renews the 100 ms
+                    // Vibration strength tuned by hand so it's not excessive (tested on xbox, steam, switch): large motor up to 18% [47/258], small motor 75% when on.
+                    SDL_RumbleGamepad(gamepad, (rumble & 0xFE) * (47 + refresh), (rumble & 1) * (0xFFFF * 75 / 100 + refresh), 100); // each sample renews the 100 ms
                 }
                 for (const auto& item : buttons)
                     if (SDL_GetGamepadButton(gamepad, item.button)) next.pressed |= 1ull << item.input;

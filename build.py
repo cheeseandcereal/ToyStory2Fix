@@ -12,7 +12,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 SOURCES = ["source/dllmain.cpp", "source/GameplayFixes.cpp", "source/Display.cpp",
-           "source/Movement.cpp", "source/Controller.cpp", "external/hooking/Hooking.Patterns.cpp"]
+           "source/Movement.cpp", "source/Controller.cpp", "source/Sound.cpp", "external/hooking/Hooking.Patterns.cpp"]
 INCLUDES = ["external/hooking", "external/injector/include", "external/inireader", "external/SDL3/include"]
 LIBRARIES = ["kernel32", "user32", "gdi32", "shell32", "ole32", "winmm", "delayimp"]
 PACKAGE = ["dsound.dll", "dsound.ini", "SDL3.dll", "scripts/ToyStory2Fix.asi", "scripts/ToyStory2Fix.ini"]
