@@ -13,6 +13,7 @@ Toy Story 2 Fix is a program that fixes and enhances Toy Story 2 for the PC. Fea
 * Reduces load times in various places.
 * Allows setting the game's starting volume.
 * Various gameplay fixes for 60fps, removing unintended bugs including disk targeting, slopes/tilting platforms, floating emeny retreating, fan/conveyor speed, and more.
+* Allows the coin counter to count past 99.
 * Better controller support: including modern controller detection, support for plugging in controllers after the game has started, support for additional controller buttons/triggers/right stick, button icons in the controls menu, control the controller config menu with a controller, separate key and controller bindings, allow unbinding buttons in controller config, allow binding one key to multiple actions, better controller default binds, and more.
 * Restores controller vibration and its menu option from the console versions of the game.
 * Restores/fixes positional and panning audio for various sound effects, and rebalances music and sound effect volumes to better match the PlayStation version.

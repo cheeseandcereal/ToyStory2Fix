@@ -230,6 +230,36 @@ void GameplayFixes::Install(CIniReader& iniReader, bool enemyCoinFix)
         injector::WriteMemory<uint8_t>(pattern.get_first(5), 0xEB, true); // jge -> jmp: a slow rebound does not end the coin (updates of changing length can cause one)
     }
 
+    /* Let the coin counter reach 999 instead of 99 */
+    if (iniReader.ReadBoolean(INI_KEY, "IncreaseCoinLimit", true)) {
+        pattern = hook::pattern("66 3D 63 00"); //4101F3, 4A1639
+        if (pattern.size() == 2) {
+            for (size_t i = 0; i < 2; ++i)
+                injector::WriteMemory<uint16_t>(pattern.get(i).get<void>(2), 999, true); // cmp ax, 99: the limit for an enemy's coin and for a level's coin
+        }
+
+        // HUD: the coin icon leaves no room before the tens digit, so the tens digit's call draws every digit, 12 units apart. The ones digit's call is removed.
+        pattern = hook::pattern("52 6A 14 56 6A 33 E8 ? ? ? ? 66 8B 0D"); //4A079A
+        static auto coins = *pattern.get_first<const int16_t*>(14);
+        static void (__cdecl* drawDigit)(int, int, int, int, int, int, int, int, int, int);
+        drawDigit = injector::MakeCALL(pattern.get_first(6), +[](int x, int y, int sheet, int frame, int red, int green, int blue, int flags, int scaleX, int scaleY) {
+            for (int place = *coins < 100 ? 10 : 100; place; place /= 10, x += 12)
+                drawDigit(x, y, sheet, 26 + *coins / place % 10, red, green, blue, flags, scaleX, scaleY); // frame 26 is the digit 0
+        }).get();
+        pattern = hook::pattern("51 6A 14 56 6A 3F E8"); //4A07E9
+        injector::MakeNOP(pattern.get_first(6), 5); // the argument pushes stay for the caller's cleanup
+
+        // Level results: the tens digit's call gets the count and draws the hundreds digit in the free place before the tens digit.
+        pattern = hook::pattern("99 F7 F9 52 6A 4F 6A 7A 68 BE 00 00 00 E8"); //439D7E
+        injector::WriteMemory<uint8_t>(pattern.get_first(3), 0x57, true); // push edx -> push edi: the count instead of its tens digit
+        static void (__cdecl* drawTile)(int, int, int, int);
+        drawTile = injector::MakeCALL(pattern.get_first(13), +[](int x, int y, int sheet, int count) {
+            if (count >= 100)
+                drawTile(x - 18, y, sheet, count / 100);
+            drawTile(x, y, sheet, count / 10 % 10);
+        }).get();
+    }
+
     if (iniReader.ReadBoolean(INI_KEY, "GhostTokenFix", true)) {
         pattern = hook::pattern("68 B4 00 00 00 50 C7 86 ? ? ? ? 84 00 00 00 E8"); //4A0E06
         static auto spawnTimers = *pattern.get_first<int32_t*>(8);
