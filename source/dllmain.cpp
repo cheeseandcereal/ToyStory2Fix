@@ -58,24 +58,10 @@ namespace
     }
 }
 
-static void Init()
+static void FixMemoryLeaks()
 {
-    auto pattern = hook::pattern("03 D1 2B D7 85 D2 7E 09 52 E8 ? ? ? ?"); //4909B5
-    if (pattern.empty()) return; // no game code found: patch nothing
-
-    // The startup CPU benchmark divides can divide by zero on modern fast CPUs, so we patch it to avoid that.
-    pattern = hook::pattern("B9 0A 00 00 00 F7 F9 A3 ? ? ? ? B8 C0 DA 00 00 99 F7 3D"); //47F053
-    if (pattern.size() == 1) {
-        static auto averageTime = *pattern.get_first<uint32_t*>(8);
-        struct StoreBenchmarkAverage {
-            void operator()(injector::reg_pack& regs) { *averageTime = regs.eax ? regs.eax : 1; }
-        };
-        injector::MakeInline<StoreBenchmarkAverage>(pattern.get_first(7));
-    }
-
-    /* Fix some of the game's memory leaks on that occur during level loading */
     // Each sound effect's file is copied into a sound buffer and its format and sample blocks are never freed, so free them when the next one loads.
-    pattern = hook::pattern("68 ? ? ? ? 68 ? ? ? ? 68 ? ? ? ? 8D 4C 24 30 68 ? ? ? ? 51 E8"); //47E689
+    auto pattern = hook::pattern("68 ? ? ? ? 68 ? ? ? ? 68 ? ? ? ? 8D 4C 24 30 68 ? ? ? ? 51 E8"); //47E689
     if (pattern.size() == 1) {
         static MMRESULT (__cdecl* loadWave)(char*, int*, int*, HGLOBAL*, HGLOBAL*);
         loadWave = injector::MakeCALL(pattern.get_first(25), +[](char* file, int* size, int* unused, HGLOBAL* format, HGLOBAL* samples) {
@@ -121,32 +107,31 @@ static void Init()
             freeVertices(vertices);
         }).get();
     }
+}
 
-    CIniReader iniReader("ToyStory2Fix.ini");
-    const bool enemyCoinFix = iniReader.ReadBoolean(INI_KEY, "EnemyCoinFix", true);
-    const bool specialPauseMenu = iniReader.ReadBoolean(INI_KEY, "CancelOpensSpecialPauseMenu", false);
+static void Init()
+{
+    // The startup CPU benchmark can divide by zero on modern CPUs, so patch to fix that
+    auto pattern = hook::pattern("B9 0A 00 00 00 F7 F9 A3 ? ? ? ? B8 C0 DA 00 00 99 F7 3D"); //47F053
+    if (pattern.size() != 1) return; // Use the pattern as a general check for the game's code. If it doesn't match exactly once, exit because this is not a toy2 executable.
+    static auto averageTime = *pattern.get_first<uint32_t*>(8);
+    struct StoreBenchmarkAverage {
+        void operator()(injector::reg_pack& regs) { *averageTime = regs.eax ? regs.eax : 1; }
+    };
+    injector::MakeInline<StoreBenchmarkAverage>(pattern.get_first(7));
+
+    FixMemoryLeaks();
 
     pattern = hook::pattern("8B 0D ? ? ? ? 2B F1 3B"); //4011DF
     Game::speedMultiplier = *pattern.get_first<uint32_t*>(2);
 
-    GameplayFixes::Install(iniReader, enemyCoinFix);
-
-    if (iniReader.ReadBoolean(INI_KEY, "FixFramerate", true)) {
-        timeGetDevCaps(&tc, sizeof(tc));
-        QueryPerformanceFrequency(&Frequency);
-
-        pattern = hook::pattern("C7 05 ? ? ? ? 00 00 00 00 E8 ? ? ? ? E8 ? ? ? ? 33"); //49BBD8
-        injector::MakeCALL(pattern.get_first(10), DoFrameDelay);
-        pattern = hook::pattern("83 C4 08 6A 01 E8 ? ? ? ?"); //441906
-        injector::MakeCALL(pattern.get_first(5), DoFrameDelay);
-        pattern = hook::pattern("6A 00 E8 ? ? ? ? 6A 01 E8 ? ? ? ? 83"); //4419F4
-        injector::MakeCALL(pattern.get_first(2), DoFrameDelay);
-    }
+    CIniReader iniReader("ToyStory2Fix.ini");
 
     Display::Install(iniReader);
-    Movement::Install(iniReader);
-    Controller::Install(iniReader, specialPauseMenu);
+    Controller::Install(iniReader);
     Sound::Install(iniReader);
+    Movement::Install(iniReader);
+    GameplayFixes::Install(iniReader);
 
     /* Use the folder of toy2.exe instead of the install paths in the registry */
     if (iniReader.ReadBoolean(INI_KEY, "BypassRegistry", true)) {
@@ -167,6 +152,19 @@ static void Init()
             }
             return *path; // replaced instruction: mov al, [path]
         });
+    }
+
+    /* Replace the game's frame limiter */
+    if (iniReader.ReadBoolean(INI_KEY, "FixFramerate", true)) {
+        timeGetDevCaps(&tc, sizeof(tc));
+        QueryPerformanceFrequency(&Frequency);
+
+        pattern = hook::pattern("C7 05 ? ? ? ? 00 00 00 00 E8 ? ? ? ? E8 ? ? ? ? 33"); //49BBD8
+        injector::MakeCALL(pattern.get_first(10), DoFrameDelay);
+        pattern = hook::pattern("83 C4 08 6A 01 E8 ? ? ? ?"); //441906
+        injector::MakeCALL(pattern.get_first(5), DoFrameDelay);
+        pattern = hook::pattern("6A 00 E8 ? ? ? ? 6A 01 E8 ? ? ? ? 83"); //4419F4
+        injector::MakeCALL(pattern.get_first(2), DoFrameDelay);
     }
 
     /* Open the main menu directly, without the copyright/ESRB screens, intro videos and title screen */
@@ -210,12 +208,6 @@ static void Init()
         pattern = hook::pattern("74 0A 55 57 E8 ? ? ? ? 83 C4 08 53 56"); //49AB9F
         if (pattern.size() == 1)
             injector::WriteMemory<uint8_t>(pattern.get_first(1), 0x72, true); // no background card: jump past the wait to the video playback check
-    }
-
-    if (enemyCoinFix || specialPauseMenu) {
-        // RenderGame passes nine unwritten words to this setter. The portal flood reads only the matrix set from the camera.
-        pattern = hook::pattern("8D 94 24 8C 00 00 00 52 E8 ? ? ? ? 57 56 E8"); //44126C
-        injector::MakeNOP(pattern.get_first(8), 5); // keep the argument push for the caller's shared cleanup
     }
 }
 

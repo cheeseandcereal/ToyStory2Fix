@@ -407,7 +407,7 @@ namespace
     };
 }
 
-void Controller::Install(CIniReader& iniReader, bool specialPauseMenu)
+void Controller::Install(CIniReader& iniReader)
 {
     hook::pattern pattern;
     /* Make first-person Up look up and Down look down */
@@ -500,7 +500,7 @@ void Controller::Install(CIniReader& iniReader, bool specialPauseMenu)
         *options = 0x80; // the bit of a game folder without Toy200.sav
     }
 
-    if (specialPauseMenu) {
+    if (iniReader.ReadBoolean(INI_KEY, "CancelOpensSpecialPauseMenu", false)) {
         pattern = hook::pattern("83 C4 08 E8 ? ? ? ? 5F 5E 5D 5B 83 C4 20 C3"); //49E5FC
         auto menu = injector::MakeCALL(pattern.get_first(3), SpecialPauseMenu); //49F4B0
         pauseMenu = menu.get();

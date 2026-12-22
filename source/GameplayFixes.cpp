@@ -149,7 +149,7 @@ namespace
     }
 }
 
-void GameplayFixes::Install(CIniReader& iniReader, bool enemyCoinFix)
+void GameplayFixes::Install(CIniReader& iniReader)
 {
     auto pattern = hook::pattern("FF 15 ? ? ? ? 2B 05 ? ? ? ? 50 E8 ? ? ? ? 83 C4 04"); //47F00E
     Slide::startTime = *pattern.get_first<const uint32_t*>(8);
@@ -222,7 +222,7 @@ void GameplayFixes::Install(CIniReader& iniReader, bool enemyCoinFix)
     }
 
     /* Fix coins dropped by enemies bouncing low and disappearing early at 60 FPS */
-    if (enemyCoinFix) {
+    if (iniReader.ReadBoolean(INI_KEY, "EnemyCoinFix", true)) {
         pattern = hook::pattern("C1 E0 05 03 C2 3B C1 0F 8E A1 0C 00 00"); //4119EF
         coinFloorTest = pattern.get_first(5);
         injector::MakeJMP(pattern.get_first(0), CoinFloorTest); // replaces shl eax, 5; add eax, edx
