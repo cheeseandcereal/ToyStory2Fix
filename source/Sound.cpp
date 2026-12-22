@@ -99,4 +99,34 @@ void Sound::Install(CIniReader& iniReader)
         pattern = hook::pattern("83 E2 3F 03 C2 C1 F8 06 0F BF 34 45 ? ? ? ? 56 68"); //49AE56
         injector::MakeInline<MusicVolume>(pattern.get_first(8), pattern.get_first(16));
     }
+
+    /* Restore dynamic pitch calculated by the game when playing sound effects */
+    if (iniReader.ReadBoolean(INI_KEY, "AudioPitchFix", true)) {
+        static bool buzzTweak = iniReader.ReadBoolean(INI_KEY, "BuzzSfxPitchTweak", true);
+        pattern = hook::pattern("5F 89 2D ? ? ? ? 5E 5D 5B 81 C4 00 01 00 00 C3"); //47EDCF
+        static auto levelSounds = *pattern.get_first<const int32_t*>(3);
+        pattern = hook::pattern("8D 04 1B B9 ? ? ? ? 2B C8 0F BF 19"); //49E7A1
+        static auto levelPitch = *pattern.get_first<const int16_t*>(4);
+        pattern = hook::pattern("8D 04 80 66 8B 2C 55 ? ? ? ? 8D 04 80 8D 04 80 8D 04 80 C1 E0 04"); //47E0D5
+        static auto fileRates = *pattern.get_first<const uint16_t*>(7);
+        struct Frequency {
+            void operator()(injector::reg_pack& regs) {
+                const int* request = reinterpret_cast<int*>(regs.esp + 0x124);
+                int sound = request[0], owner = request[3], pitch = request[4], looping = request[5];
+                if (looping) pitch = *reinterpret_cast<int*>(regs.esp + 0x15C);
+                else if (owner) pitch = *reinterpret_cast<int*>(regs.esp + 0x158);
+                // Background plane noise in Final Showdown has a fixed pitch value in the table in PC version instead of the level's dynamic pitch, so needs to be set explicitly
+                if (*levelSounds == 15 && sound == 87 && looping) pitch = *levelPitch;
+                // Explicitly adjust pitch values for falling, jump, damage, and death sfx to match other Buzz voice sfx pitches [when enabled]
+                if (buzzTweak && *levelSounds != 16 && (sound == 5 || sound == 7 || sound == 8 || sound == 10))
+                    pitch = looping ? 5792 : 5376;
+                // Keep the main menu sounds at their original pitch (which use different sfx from PlayStation)
+                if (!*levelSounds && sound <= 3) pitch = 0;
+                // Calculate the frequency [needed by DirectSound] by roughly emulating the PS1's sound behavior for the game's internally calculated pitch value
+                const double frequency = looping ? 44100.0 * (pitch >> 2) / 4096 : 44100 * pow(2, (pitch >> 3) / 192.0 - 5);
+                regs.ebp = pitch > 0 ? int(std::clamp(frequency, 100.0, 100000.0)) : fileRates[sound];
+            }
+        };
+        injector::MakeInline<Frequency>(pattern.get_first(3), pattern.get_first(11));
+    }
 }
