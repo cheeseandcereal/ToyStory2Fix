@@ -411,7 +411,7 @@ void Controller::Install(CIniReader& iniReader)
 {
     hook::pattern pattern;
     /* Make first-person Up look up and Down look down */
-    if (iniReader.ReadBoolean(INI_KEY, "UninvertCamera", true)) {
+    if (iniReader.ReadBoolean(INI_KEY, "UninvertCamera", false)) {
         pattern = hook::pattern("C7 05 ? ? ? ? 00 00 00 00 8B 6C 24 48 8B C3 0F AF C6"); //403FB3
         injector::WriteMemory<uint16_t>(pattern.get_first(0), 0x2583, true); // mov dword [x], 0 -> and dword [x], 0 (3 bytes shorter)
         injector::WriteMemory<uint32_t>(pattern.get_first(6), 0x90DFF700, true); // imm8 0; neg edi (manual pitch delta); nop
@@ -434,6 +434,9 @@ void Controller::Install(CIniReader& iniReader)
         // The game opens no joystick itself: SDL asks for exclusive access to DirectInput devices
         pattern = hook::pattern("A1 ? ? ? ? 57 33 FF 3B C5 0F 8E ? ? ? ? 53 56 BB ? ? ? ? A1"); //4153BA
         injector::WriteMemory<uint16_t>(pattern.get_first(10), 0xE990, true); // jle -> jmp: skip the device loop, as without a joystick
+        // The game reads the keyboard in a session only if its Acquire at startup succeeds. It acquires the keyboard again in each frame, so allow it to read without the initial Acquire result.
+        pattern = hook::pattern("6A 06 ? 8B 08 50 FF 51 34 85 C0 75 19 A1 ? ? ? ? 50 8B 08 FF 51 1C 85 C0 75 0A C7 05 ? ? ? ? 01 00 00 00"); //415373
+        injector::MakeNOP(pattern.get_first(26), 2);
 
         pattern = hook::pattern("B9 ? ? ? ? 8B 31 81 FE 00 04 00 00 7C 15"); //414C91
         bindings = *pattern.get_first<Binding*>(1);
