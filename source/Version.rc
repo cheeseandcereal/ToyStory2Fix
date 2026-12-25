@@ -1,0 +1,32 @@
+#include <verrsrc.h>
+
+#define TS2FIX_VERSION "2.2.1"
+
+LANGUAGE 0x09, 0x01
+
+VS_VERSION_INFO VERSIONINFO
+FILEVERSION TS2FIX_VERSION_NUMBERS
+PRODUCTVERSION TS2FIX_VERSION_NUMBERS
+FILEFLAGSMASK VS_FFI_FILEFLAGSMASK
+FILEOS VOS_NT_WINDOWS32
+FILETYPE VFT_DLL
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904b0"
+        BEGIN
+            VALUE "CompanyName", "cheeseandcereal"
+            VALUE "FileDescription", "Toy Story 2 Fix"
+            VALUE "FileVersion", TS2FIX_VERSION
+            VALUE "InternalName", "ToyStory2Fix"
+            VALUE "LegalCopyright", "Copyright (C) 2026 cheeseandcereal"
+            VALUE "OriginalFilename", "ToyStory2Fix.asi"
+            VALUE "ProductName", "Toy Story 2 Fix"
+            VALUE "ProductVersion", TS2FIX_VERSION
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0409, 1200
+    END
+END

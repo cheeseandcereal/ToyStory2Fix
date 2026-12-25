@@ -1,6 +1,4 @@
 #pragma once
-#define WIN32_LEAN_AND_MEAN
-#define _USE_MATH_DEFINES
 #pragma warning(disable: 4996) // deprecated functions such as strcpy
 #include <windows.h>
 #include <math.h>
