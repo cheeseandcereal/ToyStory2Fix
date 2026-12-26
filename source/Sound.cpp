@@ -123,7 +123,10 @@ void Sound::Install(CIniReader& iniReader)
                 // Keep the main menu sounds at their original pitch (which use different sfx from PlayStation)
                 if (!*levelSounds && sound <= 3) pitch = 0;
                 // Calculate the frequency [needed by DirectSound] by roughly emulating the PS1's sound behavior for the game's internally calculated pitch value
+                const unsigned int precision = _controlfp(0, 0) & _MCW_PC;
+                _controlfp(_PC_53, _MCW_PC); // pow of Wine builds compiled with x87 arithmetic is wrong at the game thread's 24 bits
                 const double frequency = looping ? 44100.0 * (pitch >> 2) / 4096 : 44100 * pow(2, (pitch >> 3) / 192.0 - 5);
+                _controlfp(precision, _MCW_PC);
                 regs.ebp = pitch > 0 ? int(std::clamp(frequency, 100.0, 100000.0)) : fileRates[sound];
             }
         };
